@@ -266,35 +266,14 @@ export class WorkspaceState {
             fs.mkdirSync(path.dirname(localPath), { recursive: true });
             const content = await restClient.downloadItemBuffer(item.path);
             if (existing && fs.existsSync(localPath)) {
-                // Stage beside the target: a failed write or rename must leave the
-                // original read-only file intact, including its permissions.
-                const staging = fs.mkdtempSync(path.join(path.dirname(localPath), '.tfvc-')); // 同卷替换暂存目录
-                const replacement = path.join(staging, 'content'); // 已下载的只读新版本
-                try {
-                    fs.writeFileSync(replacement, content, { flag: 'wx' });
-                    fs.chmodSync(replacement, 0o444);
-                    if (!fs.lstatSync(localPath).isFile() || await computeFileHash(localPath) !== existing.hash ||
-                        this.pending.checkouts.some(c => samePath(c, localPath)) ||
-                        this.pending.adds.some(a => samePath(a, localPath)) ||
-                        this.pending.deletes.some(d => samePath(d, item.path))) {
-                        results.push({ path: localPath, action: 'conflict' });
-                        continue;
-                    }
-                    // Windows refuses to replace a file that has the read-only attribute.
-                    // Make the target writable first; a failed rename leaves it read-only.
-                    fs.chmodSync(localPath, 0o644);
-                    try {
-                        fs.renameSync(replacement, localPath);
-                    } catch (err) {
-                        fs.chmodSync(localPath, 0o444);
-                        throw err;
-                    }
-                } finally {
-                    try {
-                        fs.rmSync(staging, { recursive: true, force: true });
-                    } catch (err) {
-                        try { this.log(`Could not clean up staging directory ${staging}: ${err}`); } catch { /* cleanup must not mask the sync result */ }
-                    }
+                const replaced = await this.replaceFile(localPath, content, async () =>
+                    fs.lstatSync(localPath).isFile() && await computeFileHash(localPath) === existing.hash &&
+                    !this.pending.checkouts.some(c => samePath(c, localPath)) &&
+                    !this.pending.adds.some(a => samePath(a, localPath)) &&
+                    !this.pending.deletes.some(d => samePath(d, item.path)));
+                if (!replaced) {
+                    results.push({ path: localPath, action: 'conflict' });
+                    continue;
                 }
             } else {
                 fs.writeFileSync(localPath, content, { flag: 'wx' });
@@ -381,6 +360,46 @@ export class WorkspaceState {
 
         this.saveBaseline();
         return results;
+    }
+
+    /**
+     * Replace `target` with `content` as a read-only file, safely.
+     *
+     * The content is staged beside the target and renamed into place, so a
+     * failed write or rename leaves the original file intact, including its
+     * permissions. `canReplace` runs after staging, right before the rename;
+     * when it returns false nothing is replaced and this returns false.
+     */
+    private async replaceFile(
+        target: string,
+        content: Buffer,
+        canReplace?: () => Promise<boolean>
+    ): Promise<boolean> {
+        const staging = fs.mkdtempSync(path.join(path.dirname(target), '.tfvc-')); // same volume as the target
+        const replacement = path.join(staging, 'content');
+        try {
+            fs.writeFileSync(replacement, content, { flag: 'wx' });
+            fs.chmodSync(replacement, 0o444);
+            if (canReplace && !(await canReplace())) {
+                return false;
+            }
+            // Windows refuses to replace a file that has the read-only attribute.
+            // Make the target writable first; a failed rename leaves it read-only.
+            fs.chmodSync(target, 0o644);
+            try {
+                fs.renameSync(replacement, target);
+            } catch (err) {
+                fs.chmodSync(target, 0o444);
+                throw err;
+            }
+            return true;
+        } finally {
+            try {
+                fs.rmSync(staging, { recursive: true, force: true });
+            } catch (err) {
+                try { this.log(`Could not clean up staging directory ${staging}: ${err}`); } catch { /* cleanup must not mask the sync result */ }
+            }
+        }
     }
 
     /**
