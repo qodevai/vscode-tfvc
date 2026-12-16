@@ -29,7 +29,7 @@ describe('WorkspaceState', () => {
 
     it('detects as initialized after state dir is created', () => {
         fs.mkdirSync(path.join(tmpDir, '.vscode-tfvc'), { recursive: true });
-        fs.writeFileSync(path.join(tmpDir, '.vscode-tfvc', 'baseline.json'), '{"scope":"$/TestProject","root":"' + tmpDir + '","version":0,"items":[]}');
+        fs.writeFileSync(path.join(tmpDir, '.vscode-tfvc', 'baseline.json'), JSON.stringify({ scope: '$/TestProject', root: tmpDir, version: 0, items: [] }));
         const state = new WorkspaceState(tmpDir, scope);
         assert.strictEqual(state.isInitialized, true);
     });
