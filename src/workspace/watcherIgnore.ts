@@ -36,7 +36,8 @@ const IGNORED_WATCHER_PREFIXES = new Set([
  */
 export function isIgnoredPath(fsPath: string, root: string): boolean {
     const rel = path.relative(root, fsPath);
-    if (!rel || rel.startsWith('..')) { return true; }
+    // On Windows path.relative returns an absolute path when the paths are on different drives.
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) { return true; }
     const firstSegment = rel.split(path.sep)[0].toLowerCase();
     return IGNORED_WATCHER_PREFIXES.has(firstSegment);
 }
