@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3]
+
+### Changed
+- `Add File` and `Delete File` are now `Add to Source Control` and `Delete from Source Control` (#46). The delete prompt says that the local file is removed too. `Delete from Source Control` is hidden from the Command Palette, because it removes the local file and needs an explicit target in the Explorer.
+
 ### Fixed
 - Get Latest follows a rename that changes only the casing of a file or folder (#45). The server item kept its baseline entry, because TFVC matches paths case-insensitively, so the new version was written under the new casing and nothing removed the old file. On a case-sensitive file system (Linux) both files stayed on disk and the old one became untracked. Get Latest now moves the local file to the new casing before it downloads, also when the file version is unchanged (a folder rename), and removes the old folder once it is empty. A local edit moves with the file and is reported as a conflict as before. If a different local file already has the new name, the sync reports a conflict and overwrites nothing. On Windows and macOS a folder keeps the casing it has on disk; file names are updated.
+- Get Latest updates a changed file on macOS and Linux (#47). Tracked files are read-only, and the direct overwrite failed with `EACCES`. The download is now staged beside the target and renamed into place. Local edits and pending changes are checked again before the replacement, and a failed replacement leaves the original file and the baseline intact.
+- `Add to Source Control` and `Delete from Source Control` can be reached (#46). Neither command had a menu entry, so they never received a file and did nothing when run from the Command Palette. Both are now in the Explorer context menu for files, and `Add to Source Control` falls back to the file in the active editor.
+- Check-in works against on-prem TFS servers that require an explicit content encoding (#46). These servers rejected a change without `contentMetadata.encoding` ("Parameter name: pathActions.action.encoding"). The encoding is detected from the BOM or a binary check; the bytes are still sent as base64 and are not re-encoded.
 
 ## [0.4.2]
 
