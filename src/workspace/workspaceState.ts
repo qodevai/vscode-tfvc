@@ -390,6 +390,7 @@ export class WorkspaceState {
      * conflict instead of overwriting it.
      */
     private moveToCasing(from: string, to: string): boolean {
+        this.alignFolderCasing(to);
         const source = fs.lstatSync(from, { bigint: true, throwIfNoEntry: false });
         if (!source) { return true; }
         const target = fs.lstatSync(to, { bigint: true, throwIfNoEntry: false });
@@ -406,6 +407,38 @@ export class WorkspaceState {
             dir = path.dirname(dir);
         }
         return true;
+    }
+
+    /**
+     * Give the folders above `target` the casing of `target`, level by level.
+     * Only does something on a case-insensitive file system, where `Src` and
+     * `src` are one folder and a file rename cannot change its casing. On a
+     * case-sensitive one the folders differ and the file-by-file move handles it.
+     * Best effort: on Windows the rename fails while another program holds a file
+     * in the folder open. The old casing is then only cosmetic, so it is logged,
+     * not thrown.
+     */
+    private alignFolderCasing(target: string): void {
+        let dir = this.root;
+        for (const want of path.relative(this.root, path.dirname(target)).split(path.sep).filter(Boolean)) {
+            const names = fs.readdirSync(dir);
+            if (!names.includes(want)) {
+                const actual = names.find(name => samePath(name, want));
+                if (actual === undefined) { return; }
+                const from = path.join(dir, actual);
+                const to = path.join(dir, want);
+                const a = fs.statSync(from, { bigint: true, throwIfNoEntry: false });
+                const b = fs.statSync(to, { bigint: true, throwIfNoEntry: false });
+                if (!a || !b || a.ino !== b.ino || a.dev !== b.dev) { return; }
+                try {
+                    fs.renameSync(from, to);
+                } catch (err) {
+                    this.log(`Could not rename folder ${from} to ${to} during sync: ${err}`);
+                    return;
+                }
+            }
+            dir = path.join(dir, want);
+        }
     }
 
     // ── Pending change detection ──────────────────────────────────────

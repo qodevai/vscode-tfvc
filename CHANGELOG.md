@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - On Windows, a file change on another drive was not ignored by the file watcher and caused a needless refresh.
 - Get Latest can replace a changed file on Windows. Tracked files are read-only, and Windows refuses to rename a new file over a read-only one (`EPERM`), so a changed file could not be updated. The target is now made writable right before the replacement and set back to read-only if the replacement fails.
+- Get Latest now gives a folder the casing the server uses on Windows and macOS. v0.4.3 followed case-only renames file by file, which works on Linux. On a case-insensitive file system `Src` and `src` are the same folder, so the files moved but the folder kept its old casing on disk. WSL, dev containers and other case-sensitive tools then saw the wrong path. Get Latest now renames each folder above a moved file to the server casing. The rename is best effort: if it fails (for example on Windows, when another program holds a file in the folder open), the failure is logged and the sync still succeeds with the old folder casing. Case-sensitive file systems behave as before.
 
 ## [0.4.3]
 

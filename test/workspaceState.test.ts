@@ -300,14 +300,14 @@ describe('WorkspaceState', () => {
         return sensitive;
     }
 
-    async function caseRenameFixture(serverPaths: string[]) {
+    async function caseRenameFixture(serverPaths: string[], logger?: (msg: string) => void) {
         const items = serverPaths.map(p => ({ path: `${scope}/${p}`, version: 1, isFolder: false, url: '' }));
         const client = {
             listItems: async () => items,
             downloadItemBuffer: async (serverPath: string) =>
                 Buffer.from(`${path.posix.basename(serverPath).toLowerCase()} v${items.find(i => i.path === serverPath)!.version}`),
         };
-        const state = new WorkspaceState(tmpDir, scope);
+        const state = new WorkspaceState(tmpDir, scope, logger);
         await state.initialize(client as any);
         return { state, items, client };
     }
@@ -347,11 +347,8 @@ describe('WorkspaceState', () => {
             { path: path.join(tmpDir, 'src', 'a.txt'), action: 'replacing' },
             { path: path.join(tmpDir, 'src', 'sub', 'b.txt'), action: 'replacing' },
         ]);
-        // One folder only. A case-sensitive file system must show the new casing;
-        // a case-insensitive one keeps the folder it has (same folder either way).
-        const folders = fs.readdirSync(tmpDir).filter(n => n.toLowerCase() === 'src');
-        assert.strictEqual(folders.length, 1);
-        if (caseSensitiveFs()) { assert.deepStrictEqual(folders, ['src']); }
+        // One folder only, with the new casing on both kinds of file system.
+        assert.deepStrictEqual(fs.readdirSync(tmpDir).filter(n => n.toLowerCase() === 'src'), ['src']);
         assert.strictEqual(fs.readFileSync(path.join(tmpDir, 'src', 'a.txt'), 'utf8'), 'a.txt v1');
         assert.strictEqual(fs.readFileSync(path.join(tmpDir, 'src', 'sub', 'b.txt'), 'utf8'), 'b.txt v1');
         const reloaded = new WorkspaceState(tmpDir, scope);
@@ -360,6 +357,67 @@ describe('WorkspaceState', () => {
         assert.deepStrictEqual(await reloaded.getPendingChanges(), []);
         // A second sync has nothing left to do.
         assert.deepStrictEqual(await reloaded.syncBaseline(countingClient as any), []);
+    });
+
+    it('syncBaseline renames nested folders to the new casing (#45)', async () => {
+        const { state, items, client } = await caseRenameFixture(['Src/Sub/b.txt']);
+        items[0].path = `${scope}/src/sub/b.txt`;
+        const newPath = path.join(tmpDir, 'src', 'sub', 'b.txt');
+
+        const results = await state.syncBaseline(client as any);
+
+        assert.deepStrictEqual(results, [{ path: newPath, action: 'replacing' }]);
+        assert.deepStrictEqual(fs.readdirSync(tmpDir).filter(n => n.toLowerCase() === 'src'), ['src']);
+        assert.deepStrictEqual(fs.readdirSync(path.join(tmpDir, 'src')), ['sub']);
+        assert.deepStrictEqual(fs.readdirSync(path.join(tmpDir, 'src', 'sub')), ['b.txt']);
+        assert.strictEqual(fs.readFileSync(newPath, 'utf8'), 'b.txt v1');
+        const reloaded = new WorkspaceState(tmpDir, scope);
+        const entry = reloaded.getBaselineItemByServer(`${scope}/src/sub/b.txt`);
+        assert.deepStrictEqual([entry?.serverPath, entry?.localPath], [`${scope}/src/sub/b.txt`, newPath]);
+        assert.deepStrictEqual(await reloaded.syncBaseline(client as any), []);
+    });
+
+    it('syncBaseline keeps an untracked file in the renamed folder (#45)', async () => {
+        const { state, items, client } = await caseRenameFixture(['Src/a.txt']);
+        fs.writeFileSync(path.join(tmpDir, 'Src', 'untracked.txt'), 'mine');
+        items[0].path = `${scope}/src/a.txt`;
+
+        const results = await state.syncBaseline(client as any);
+
+        assert.deepStrictEqual(results, [{ path: path.join(tmpDir, 'src', 'a.txt'), action: 'replacing' }]);
+        if (caseSensitiveFs()) {
+            // Only the tracked file moves; the folder stays because it is not empty.
+            assert.deepStrictEqual(fs.readdirSync(path.join(tmpDir, 'Src')), ['untracked.txt']);
+            assert.deepStrictEqual(fs.readdirSync(path.join(tmpDir, 'src')), ['a.txt']);
+        } else {
+            assert.deepStrictEqual(fs.readdirSync(tmpDir).filter(n => n.toLowerCase() === 'src'), ['src']);
+            assert.deepStrictEqual(fs.readdirSync(path.join(tmpDir, 'src')).sort(), ['a.txt', 'untracked.txt']);
+        }
+        assert.strictEqual(fs.readFileSync(path.join(tmpDir, 'src', 'a.txt'), 'utf8'), 'a.txt v1');
+        assert.strictEqual(fs.readFileSync(path.join(tmpDir, caseSensitiveFs() ? 'Src' : 'src', 'untracked.txt'), 'utf8'), 'mine');
+    });
+
+    it('syncBaseline still succeeds when the folder cannot be renamed (#45)', async t => {
+        if (caseSensitiveFs()) { t.skip('needs a case-insensitive file system'); return; }
+        const logs: string[] = [];
+        const { state, items, client } = await caseRenameFixture(['Src/a.txt'], msg => logs.push(msg));
+        items[0].path = `${scope}/src/a.txt`;
+        const renameSync = fs.renameSync.bind(fs); // original, for non-folder renames
+        t.mock.method(require('node:fs'), 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+            if (fs.statSync(from).isDirectory()) { throw new Error('folder in use'); }
+            return renameSync(from, to);
+        });
+
+        const results = await state.syncBaseline(client as any);
+
+        // Same results as without the failure; only the folder keeps its old casing.
+        assert.deepStrictEqual(results, [{ path: path.join(tmpDir, 'src', 'a.txt'), action: 'replacing' }]);
+        assert.deepStrictEqual(fs.readdirSync(tmpDir).filter(n => n.toLowerCase() === 'src'), ['Src']);
+        assert.strictEqual(fs.readFileSync(path.join(tmpDir, 'src', 'a.txt'), 'utf8'), 'a.txt v1');
+        const reloaded = new WorkspaceState(tmpDir, scope);
+        assert.strictEqual(reloaded.getBaselineItemByServer(`${scope}/src/a.txt`)?.localPath, path.join(tmpDir, 'src', 'a.txt'));
+        assert.strictEqual(logs.length, 1);
+        assert.match(logs[0], /Could not rename folder .*Src.* to .*src.*folder in use/);
     });
 
     it('syncBaseline keeps a local edit when the server changes the casing (#45)', async () => {
