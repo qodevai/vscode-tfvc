@@ -18,6 +18,7 @@ import { registerReviewCommands } from './reviewCommands';
 import { findTfvcRoots } from './workspaceDetect';
 import { getOutputChannel, logError } from './outputChannel';
 import { isIgnoredPath } from './workspace/watcherIgnore';
+import { trustedCaCertificates } from './caCertificates';
 
 const STATE_DIR = '.vscode-tfvc';
 
@@ -85,12 +86,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const project = cfg.get<string>('adoProject', '');
         const baseUrl = cfg.get<string>('adoBaseUrl', '');
         const collectionPath = cfg.get<string>('adoCollectionPath', '');
+        const proxyUrl = resolveProxyUrl(cfg.get<string>('proxy', ''));
+        // Without a proxy VS Code adds the system certificates itself.
+        const useSystemCa = proxyUrl !== undefined &&
+            vscode.workspace.getConfiguration('http').get<boolean>('systemCertificates', true);
         // One HttpClient instance per init cycle, owning strictSSL + proxy
         // settings. Re-constructed on config change (instead of mutating
         // module-level globals) so multiple consumers see consistent state.
         const httpClient = new HttpClient({
             strictSSL: cfg.get<boolean>('strictSSL', true),
-            proxyUrl: resolveProxyUrl(cfg.get<string>('proxy', '')),
+            proxyUrl,
+            ca: useSystemCa ? trustedCaCertificates() : undefined,
         });
 
         disposeRepoScoped();
