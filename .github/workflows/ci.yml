@@ -33,8 +33,26 @@ jobs:
           path: tfvc.vsix
           retention-days: 30
 
+  # Unit tests on case-insensitive file systems (the Linux job covers the
+  # case-sensitive path). Folder-casing tests behave differently on each.
+  unit:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run compile
+      - run: npm test
+
   publish:
-    needs: test
+    needs: [test, unit]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

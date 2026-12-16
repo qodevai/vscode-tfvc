@@ -280,7 +280,15 @@ export class WorkspaceState {
                         results.push({ path: localPath, action: 'conflict' });
                         continue;
                     }
-                    fs.renameSync(replacement, localPath);
+                    // Windows refuses to replace a file that has the read-only attribute.
+                    // Make the target writable first; a failed rename leaves it read-only.
+                    fs.chmodSync(localPath, 0o644);
+                    try {
+                        fs.renameSync(replacement, localPath);
+                    } catch (err) {
+                        fs.chmodSync(localPath, 0o444);
+                        throw err;
+                    }
                 } finally {
                     try {
                         fs.rmSync(staging, { recursive: true, force: true });

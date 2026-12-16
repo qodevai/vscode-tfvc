@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Get Latest can replace a changed file on Windows. Tracked files are read-only, and Windows refuses to rename a new file over a read-only one (`EPERM`), so a changed file could not be updated. The target is now made writable right before the replacement and set back to read-only if the replacement fails.
+
 ## [0.4.3]
 
 ### Changed
