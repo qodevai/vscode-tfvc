@@ -420,6 +420,21 @@ describe('WorkspaceState', () => {
         assert.match(logs[0], /Could not rename folder .*Src.* to .*src.*folder in use/);
     });
 
+    it('syncBaseline does not rename a local file to the casing of a server folder (#45)', async () => {
+        const { state, items, client } = await caseRenameFixture(['Src/a.txt']);
+        // Locally `Src` is now a file, not the folder the baseline expects.
+        fs.rmSync(path.join(tmpDir, 'Src'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, 'Src'), 'a file, not a folder');
+        items[0].path = `${scope}/src/a.txt`;
+
+        // The sync itself may fail (the tracked file is gone; POSIX reports ENOTDIR,
+        // Windows ENOENT). This test only checks that the file `Src` is left alone.
+        await state.syncBaseline(client as any).catch(() => undefined);
+
+        assert.deepStrictEqual(fs.readdirSync(tmpDir).filter(n => n.toLowerCase() === 'src'), ['Src']);
+        assert.strictEqual(fs.readFileSync(path.join(tmpDir, 'Src'), 'utf8'), 'a file, not a folder');
+    });
+
     it('syncBaseline keeps a local edit when the server changes the casing (#45)', async () => {
         const { state, items, client } = await caseRenameFixture(['Readme.txt']);
         const oldPath = path.join(tmpDir, 'Readme.txt');

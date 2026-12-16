@@ -429,7 +429,7 @@ export class WorkspaceState {
                 const to = path.join(dir, want);
                 const a = fs.statSync(from, { bigint: true, throwIfNoEntry: false });
                 const b = fs.statSync(to, { bigint: true, throwIfNoEntry: false });
-                if (!a || !b || a.ino !== b.ino || a.dev !== b.dev) { return; }
+                if (!a || !b || !a.isDirectory() || a.ino !== b.ino || a.dev !== b.dev) { return; }
                 try {
                     fs.renameSync(from, to);
                 } catch (err) {
