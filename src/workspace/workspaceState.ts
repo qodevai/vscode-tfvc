@@ -211,6 +211,22 @@ export class WorkspaceState {
             const existing = baselineMap.get(pathKey(item.path));
             const localPath = serverToLocal(item.path, this.scope, this.root);
 
+            // The server changed only the casing of the path. TFVC matches paths
+            // case-insensitively, so this is still the same baseline entry. Move
+            // the local file first: on a case-sensitive file system the download
+            // below would otherwise create a second file beside the old one.
+            if (existing && existing.localPath !== localPath && samePath(existing.localPath, localPath)) {
+                if (!this.moveToCasing(existing.localPath, localPath)) {
+                    results.push({ path: localPath, action: 'conflict' });
+                    continue;
+                }
+                existing.serverPath = item.path;
+                existing.localPath = localPath;
+                if (existing.version === item.version) {
+                    results.push({ path: localPath, action: 'replacing' });
+                }
+            }
+
             // Skip if version hasn't changed
             if (existing && existing.version === item.version) {
                 continue;
@@ -357,6 +373,31 @@ export class WorkspaceState {
 
         this.saveBaseline();
         return results;
+    }
+
+    /**
+     * Move a tracked local file to the casing the server now uses.
+     * Returns false when a different file already sits at the new path (only
+     * possible on a case-sensitive file system), so the caller can report a
+     * conflict instead of overwriting it.
+     */
+    private moveToCasing(from: string, to: string): boolean {
+        const source = fs.lstatSync(from, { bigint: true, throwIfNoEntry: false });
+        if (!source) { return true; }
+        const target = fs.lstatSync(to, { bigint: true, throwIfNoEntry: false });
+        if (target && (target.ino !== source.ino || target.dev !== source.dev)) { return false; }
+
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.renameSync(from, to);
+
+        // A folder casing change leaves the old folder behind on a case-sensitive
+        // file system. Remove it once its last file has moved.
+        let dir = path.dirname(from);
+        while (dir.startsWith(this.root + path.sep) && fs.readdirSync(dir).length === 0) {
+            fs.rmdirSync(dir);
+            dir = path.dirname(dir);
+        }
+        return true;
     }
 
     // ── Pending change detection ──────────────────────────────────────

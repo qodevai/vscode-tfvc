@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Get Latest follows a rename that changes only the casing of a file or folder (#45). The server item kept its baseline entry, because TFVC matches paths case-insensitively, so the new version was written under the new casing and nothing removed the old file. On a case-sensitive file system (Linux) both files stayed on disk and the old one became untracked. Get Latest now moves the local file to the new casing before it downloads, also when the file version is unchanged (a folder rename), and removes the old folder once it is empty. A local edit moves with the file and is reported as a conflict as before. If a different local file already has the new name, the sync reports a conflict and overwrites nothing. On Windows and macOS a folder keeps the casing it has on disk; file names are updated.
+
 ## [0.4.2]
 
 ### Fixed

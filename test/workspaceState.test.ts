@@ -291,6 +291,118 @@ describe('WorkspaceState', () => {
         assert.ok(fs.readdirSync(tmpDir).some(name => name.startsWith('.tfvc-')));
     });
 
+    // Case-only renames (#45). TFVC matches paths case-insensitively, so the
+    // server item keeps its baseline entry; only the casing of the path changes.
+    function caseSensitiveFs(): boolean {
+        fs.writeFileSync(path.join(tmpDir, 'case-probe'), '');
+        const sensitive = !fs.existsSync(path.join(tmpDir, 'CASE-PROBE'));
+        fs.rmSync(path.join(tmpDir, 'case-probe'));
+        return sensitive;
+    }
+
+    async function caseRenameFixture(serverPaths: string[]) {
+        const items = serverPaths.map(p => ({ path: `${scope}/${p}`, version: 1, isFolder: false, url: '' }));
+        const client = {
+            listItems: async () => items,
+            downloadItemBuffer: async (serverPath: string) =>
+                Buffer.from(`${path.posix.basename(serverPath).toLowerCase()} v${items.find(i => i.path === serverPath)!.version}`),
+        };
+        const state = new WorkspaceState(tmpDir, scope);
+        await state.initialize(client as any);
+        return { state, items, client };
+    }
+
+    it('syncBaseline moves the local file when the server renames it to another casing (#45)', async () => {
+        const { state, items, client } = await caseRenameFixture(['Readme.txt']);
+        items[0].path = `${scope}/README.txt`;
+        items[0].version = 2;
+        const newPath = path.join(tmpDir, 'README.txt');
+
+        const results = await state.syncBaseline(client as any);
+
+        assert.deepStrictEqual(results, [{ path: newPath, action: 'replacing' }]);
+        // Exactly one file, under the new casing — no stale copy with the old one.
+        assert.deepStrictEqual(fs.readdirSync(tmpDir).filter(n => n.toLowerCase() === 'readme.txt'), ['README.txt']);
+        assert.strictEqual(fs.readFileSync(newPath, 'utf8'), 'readme.txt v2');
+        assert.strictEqual(fs.statSync(newPath).mode & 0o200, 0);
+        const persisted = JSON.parse(fs.readFileSync(path.join(tmpDir, '.vscode-tfvc', 'baseline.json'), 'utf8'));
+        assert.deepStrictEqual(
+            persisted.items.map((i: any) => [i.serverPath, i.localPath, i.version]),
+            [[`${scope}/README.txt`, newPath, 2]]
+        );
+        assert.deepStrictEqual(await state.getPendingChanges(), []);
+    });
+
+    it('syncBaseline follows a folder casing change when file versions are unchanged (#45)', async () => {
+        const { state, items, client } = await caseRenameFixture(['Src/a.txt', 'Src/sub/b.txt']);
+        items[0].path = `${scope}/src/a.txt`;
+        items[1].path = `${scope}/src/sub/b.txt`;
+        let downloads = 0;
+        const countingClient = { ...client, downloadItemBuffer: async (p: string) => { downloads++; return client.downloadItemBuffer(p); } };
+
+        const results = await state.syncBaseline(countingClient as any);
+
+        assert.strictEqual(downloads, 0, 'same version: the local file is moved, not downloaded again');
+        assert.deepStrictEqual(results, [
+            { path: path.join(tmpDir, 'src', 'a.txt'), action: 'replacing' },
+            { path: path.join(tmpDir, 'src', 'sub', 'b.txt'), action: 'replacing' },
+        ]);
+        // One folder only. A case-sensitive file system must show the new casing;
+        // a case-insensitive one keeps the folder it has (same folder either way).
+        const folders = fs.readdirSync(tmpDir).filter(n => n.toLowerCase() === 'src');
+        assert.strictEqual(folders.length, 1);
+        if (caseSensitiveFs()) { assert.deepStrictEqual(folders, ['src']); }
+        assert.strictEqual(fs.readFileSync(path.join(tmpDir, 'src', 'a.txt'), 'utf8'), 'a.txt v1');
+        assert.strictEqual(fs.readFileSync(path.join(tmpDir, 'src', 'sub', 'b.txt'), 'utf8'), 'b.txt v1');
+        const reloaded = new WorkspaceState(tmpDir, scope);
+        assert.strictEqual(reloaded.getBaselineItemByServer(`${scope}/src/a.txt`)?.localPath, path.join(tmpDir, 'src', 'a.txt'));
+        assert.strictEqual(reloaded.getBaselineItemByServer(`${scope}/src/sub/b.txt`)?.serverPath, `${scope}/src/sub/b.txt`);
+        assert.deepStrictEqual(await reloaded.getPendingChanges(), []);
+        // A second sync has nothing left to do.
+        assert.deepStrictEqual(await reloaded.syncBaseline(countingClient as any), []);
+    });
+
+    it('syncBaseline keeps a local edit when the server changes the casing (#45)', async () => {
+        const { state, items, client } = await caseRenameFixture(['Readme.txt']);
+        const oldPath = path.join(tmpDir, 'Readme.txt');
+        fs.chmodSync(oldPath, 0o644);
+        fs.writeFileSync(oldPath, 'my local edit');
+        // Edit detection skips files whose mtime matches the baseline; make the edit visibly later.
+        const later = new Date(Date.now() + 10_000);
+        fs.utimesSync(oldPath, later, later);
+        state.markCheckout([oldPath]);
+        items[0].path = `${scope}/README.txt`;
+        items[0].version = 2;
+        const newPath = path.join(tmpDir, 'README.txt');
+
+        const results = await state.syncBaseline(client as any);
+
+        assert.deepStrictEqual(results, [{ path: newPath, action: 'conflict' }]);
+        assert.deepStrictEqual(fs.readdirSync(tmpDir).filter(n => n.toLowerCase() === 'readme.txt'), ['README.txt']);
+        assert.strictEqual(fs.readFileSync(newPath, 'utf8'), 'my local edit');
+        // Still the old version, so the next sync reports the conflict again.
+        assert.strictEqual(state.getBaselineItem(newPath)?.version, 1);
+        assert.deepStrictEqual((await state.getPendingChanges()).map(c => [c.localPath, c.changeType]), [[newPath, 'edit']]);
+    });
+
+    it('syncBaseline reports a conflict when another local file has the new casing (#45)', async t => {
+        if (!caseSensitiveFs()) { t.skip('needs a case-sensitive file system'); return; }
+        const { state, items, client } = await caseRenameFixture(['Readme.txt']);
+        const oldPath = path.join(tmpDir, 'Readme.txt');
+        const newPath = path.join(tmpDir, 'README.txt');
+        fs.writeFileSync(newPath, 'untracked local file');
+        items[0].path = `${scope}/README.txt`;
+        items[0].version = 2;
+
+        const results = await state.syncBaseline(client as any);
+
+        assert.deepStrictEqual(results, [{ path: newPath, action: 'conflict' }]);
+        assert.strictEqual(fs.readFileSync(newPath, 'utf8'), 'untracked local file');
+        assert.strictEqual(fs.readFileSync(oldPath, 'utf8'), 'readme.txt v1');
+        assert.strictEqual(state.getBaselineItem(oldPath)?.localPath, oldPath);
+        assert.strictEqual(state.getBaselineItem(oldPath)?.version, 1);
+    });
+
     it('syncBaseline reports conflict when new server file collides with local file (C4)', async () => {
         // No baseline entry for this path; a local file already exists there.
         const stateDir = path.join(tmpDir, '.vscode-tfvc');
