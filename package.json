@@ -379,6 +379,7 @@
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run compile:typecheck && node esbuild.mjs --production",
     "compile": "run-p compile:*",
     "compile:typecheck": "tsc --noEmit -p ./",
     "compile:bundle": "node esbuild.mjs",
@@ -390,7 +391,7 @@
     "test:e2e": "tsc -p tsconfig.e2e.json && node esbuild.mjs && node out-e2e/runTest.js",
     "test:live": "tsc -p tsconfig.live.json && node --test out-live/test-live/*.test.js",
     "test:live:janitor": "tsc -p tsconfig.live.json && node out-live/test-live/janitor.js",
-    "package": "node esbuild.mjs --production && vsce package --no-dependencies"
+    "package": "vsce package --no-dependencies"
   },
   "devDependencies": {
     "@types/glob": "^8.1.0",

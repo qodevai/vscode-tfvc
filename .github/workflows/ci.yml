@@ -26,6 +26,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y xvfb
       - name: Run e2e (extension host)
         run: xvfb-run -a npm run test:e2e
+      # vsce runs the vscode:prepublish script first, so the vsix holds the
+      # production bundle (the same build that `publish` ships).
       - run: npx @vscode/vsce package --no-dependencies --out tfvc.vsix
       - uses: actions/upload-artifact@v7
         with:
@@ -67,7 +69,8 @@ jobs:
           PKG_VERSION=$(node -p "require('./package.json').version")
           TAG_VERSION="${GITHUB_REF_NAME#v}"
           test "$PKG_VERSION" = "$TAG_VERSION" || (echo "package.json version $PKG_VERSION != tag $TAG_VERSION" && exit 1)
-      - run: npm run compile
+      # vsce runs the vscode:prepublish script first: type check, then the
+      # production bundle. A type error stops the release.
       - run: npx @vscode/vsce publish --pat "$VSCE_PAT" --no-dependencies
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
