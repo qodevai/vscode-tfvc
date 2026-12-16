@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5]
+
 ### Changed
 - `Initialize Workspace` no longer overwrites local files without a check. A local file that already exists is handled like this: a file with the same bytes as the server is kept and made read-only; a different read-only file is replaced by the server version; a different writable file is kept as it is and shows up as a pending edit, and a message says how many files were kept so you can review them before check-in (they can be older than the server version); a directory or symlink in the place of a file stops the setup with an error and is not touched. Accepted risk: a file that was changed but is still read-only is replaced.
 - `Initialize Workspace` on a workspace that already has a baseline for the same scope and root now stops with an error that points to Get Latest. Before, it ran again, wrote over local files and cleared the pending adds, deletes and checkouts.
