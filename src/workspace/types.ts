@@ -19,6 +19,11 @@ export interface SyncResult {
     action: 'getting' | 'replacing' | 'deleting' | 'conflict';
 }
 
+export interface InitializeResult {
+    /** Local files that already existed with other content and were kept (they show as pending edits). */
+    keptLocalFiles: string[];
+}
+
 export interface HistoryEntry {
     changeset: number;
     user: string;

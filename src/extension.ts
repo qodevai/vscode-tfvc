@@ -205,19 +205,32 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
         vscode.commands.registerCommand('tfvc.initWorkspace', async () => {
             if (!repo) { notConfigured(); return; }
-            await vscode.window.withProgress(
-                {
-                    location: vscode.ProgressLocation.Notification,
-                    title: 'TFVC: Initializing workspace...',
-                    cancellable: false,
-                },
-                async (progress) => {
-                    await repo!.initializeWorkspace((message) => {
-                        progress.report({ message });
-                    });
-                    vscode.window.showInformationMessage('TFVC: Workspace initialized successfully.');
-                }
-            );
+            try {
+                await vscode.window.withProgress(
+                    {
+                        location: vscode.ProgressLocation.Notification,
+                        title: 'TFVC: Initializing workspace...',
+                        cancellable: false,
+                    },
+                    async (progress) => {
+                        const { keptLocalFiles } = await repo!.initializeWorkspace((message) => {
+                            progress.report({ message });
+                        });
+                        if (keptLocalFiles.length > 0) {
+                            vscode.window.showWarningMessage(
+                                `TFVC: Workspace initialized. ${keptLocalFiles.length} local file(s) differed from the server ` +
+                                `and were kept. They show as pending edits. Review them before you check in: ` +
+                                `they can be older than the server version.`
+                            );
+                        } else {
+                            vscode.window.showInformationMessage('TFVC: Workspace initialized successfully.');
+                        }
+                    }
+                );
+            } catch (err) {
+                const msg = err instanceof TfvcError ? err.message : String(err);
+                vscode.window.showErrorMessage(`TFVC: ${msg}`);
+            }
         }),
 
         vscode.commands.registerCommand('tfvc.refresh',    wrapSCM(p => p.handleRefresh())),

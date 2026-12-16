@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { WorkspaceState } from './workspace/workspaceState';
-import { PendingChange, CheckinResult, SyncResult, HistoryEntry, ChangeType } from './workspace/types';
+import { PendingChange, CheckinResult, SyncResult, HistoryEntry, ChangeType, InitializeResult } from './workspace/types';
 import { localToServer, serverToLocal, pathKey, samePath } from './workspace/pathMapping';
 import { AdoRestClient } from './ado/restClient';
 import { TfvcSoapClient, PendChangeRequest } from './ado/tfvcSoapClient';
@@ -459,9 +459,10 @@ export class TfvcRepository {
     }
 
     /** Initialize the workspace (first-time setup). */
-    async initializeWorkspace(onProgress?: (message: string) => void): Promise<void> {
-        await this.state.initialize(this.restClient, onProgress);
+    async initializeWorkspace(onProgress?: (message: string) => void): Promise<InitializeResult> {
+        const result = await this.state.initialize(this.restClient, onProgress);
         await this.refresh();
+        return result;
     }
 
     dispose(): void {
