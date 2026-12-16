@@ -433,8 +433,9 @@ export class WorkspaceState {
      *
      * The content is staged beside the target and renamed into place, so a
      * failed write or rename leaves the original file intact, including its
-     * permissions. `canReplace` runs after staging, right before the rename;
-     * when it returns false nothing is replaced and this returns false.
+     * permissions. The target may be missing, read-only or writable.
+     * `canReplace` runs after staging, right before the rename; when it
+     * returns false nothing is replaced and this returns false.
      */
     private async replaceFile(
         target: string,
@@ -449,14 +450,22 @@ export class WorkspaceState {
             if (canReplace && !(await canReplace())) {
                 return false;
             }
-            // Windows refuses to replace a file that has the read-only attribute.
-            // Make the target writable first; a failed rename leaves it read-only.
-            fs.chmodSync(target, 0o644);
-            try {
+            const original = fs.lstatSync(target, { throwIfNoEntry: false });
+            if (!original || original.isSymbolicLink()) {
+                // Nothing to protect: a missing target, or a link that the rename replaces itself.
                 fs.renameSync(replacement, target);
-            } catch (err) {
-                fs.chmodSync(target, 0o444);
-                throw err;
+            } else {
+                // Windows refuses to replace a file that has the read-only attribute.
+                // Make the target writable first; a failed rename gives it its
+                // original mode back.
+                const originalMode = original.mode & 0o777;
+                fs.chmodSync(target, originalMode | 0o200);
+                try {
+                    fs.renameSync(replacement, target);
+                } catch (err) {
+                    fs.chmodSync(target, originalMode);
+                    throw err;
+                }
             }
             return true;
         } finally {
@@ -687,7 +696,9 @@ export class WorkspaceState {
             catch { return ''; }
         }).filter(Boolean));
 
-        // Undo edits/checkouts: re-download server version
+        // Undo edits/checkouts: re-download the baseline version. This also
+        // restores a pending delete that has a baseline entry.
+        const restored = new Set<string>();
         for (const item of this.baseline.items) {
             if (!pathSet.has(pathKey(item.localPath))) { continue; }
 
@@ -696,8 +707,10 @@ export class WorkspaceState {
             // along with the file and then asked to undo). Recreate it before
             // writing.
             fs.mkdirSync(path.dirname(item.localPath), { recursive: true });
-            fs.writeFileSync(item.localPath, content);
-            fs.chmodSync(item.localPath, 0o444);
+            // The local content is discarded whatever it is, also in a file that
+            // was changed and is read-only again.
+            await this.replaceFile(item.localPath, content);
+            restored.add(pathKey(item.serverPath));
 
             // Update baseline hash/mtime
             item.hash = await computeFileHash(item.localPath);
@@ -707,15 +720,17 @@ export class WorkspaceState {
         // Undo adds: just remove from pending (don't delete local file)
         this.pending.adds = this.pending.adds.filter(p => !pathSet.has(pathKey(p)));
 
-        // Undo deletes: re-download and add back to baseline
-        const deletesToUndo = this.pending.deletes.filter(sp => serverPathSet.has(pathKey(sp)));
+        // Undo deletes without a baseline entry: download the latest version.
+        // A delete with a baseline entry was restored above at its baseline
+        // version; the latest version must not replace it.
+        const deletesToUndo = this.pending.deletes
+            .filter(sp => serverPathSet.has(pathKey(sp)) && !restored.has(pathKey(sp)));
         for (const serverPath of deletesToUndo) {
             const localPath = serverToLocal(serverPath, this.scope, this.root);
             try {
                 const content = await restClient.downloadItemBuffer(serverPath);
                 fs.mkdirSync(path.dirname(localPath), { recursive: true });
-                fs.writeFileSync(localPath, content);
-                fs.chmodSync(localPath, 0o444);
+                await this.replaceFile(localPath, content);
             } catch (err) {
                 this.log(`Failed to restore ${serverPath}: ${err}`);
             }

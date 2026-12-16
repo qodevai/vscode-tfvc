@@ -822,4 +822,119 @@ describe('WorkspaceState', () => {
         assert.strictEqual(other.getBaselineItem(path.join(tmpDir, 'x.txt'))?.version, 3);
     });
 
+    // ── Undo over read-only and writable files ────────────────────────
+
+    /** Fake server that answers per version: `versions[name][version]`; no version means the latest. */
+    function versionedServer(versions: Record<string, Record<number, string>>) {
+        const latest = (name: string) => Math.max(...Object.keys(versions[name]).map(Number));
+        return {
+            listItems: async () => Object.keys(versions).map(name => ({ path: `${scope}/${name}`, version: 1, isFolder: false, url: '' })),
+            downloadItemBuffer: async (serverPath: string, version?: number) => {
+                const name = serverPath.slice(scope.length + 1);
+                return Buffer.from(versions[name][version ?? latest(name)]);
+            },
+        } as any;
+    }
+
+    async function undoFixture(names: string[], log?: (m: string) => void) {
+        const versions: Record<string, Record<number, string>> = {};
+        for (const n of names) { versions[n] = { 1: `${n} v1` }; }
+        const client = versionedServer(versions);
+        const state = new WorkspaceState(tmpDir, scope, log);
+        await state.initialize(client);
+        return { state, client, versions, file: (n: string) => path.join(tmpDir, n) };
+    }
+
+    it('undo restores a changed file that is read-only again', async () => {
+        const { state, client, file } = await undoFixture(['a.txt']);
+        const a = file('a.txt');
+        state.markCheckout([a]);
+        // An editor that replaces the file and keeps its read-only mode.
+        fs.chmodSync(a, 0o644);
+        fs.writeFileSync(a, 'edited');
+        fs.chmodSync(a, 0o444);
+
+        await state.undoChanges(client, [a]);
+
+        assert.strictEqual(fs.readFileSync(a, 'utf8'), 'a.txt v1');
+        assert.ok(isReadOnly(a));
+        assert.deepStrictEqual(await state.getPendingChanges(), []);
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(statePath('pending.json'), 'utf8')).checkouts, []);
+    });
+
+    it('undo of several files restores all of them when one in the middle is read-only', async () => {
+        const { state, client, file } = await undoFixture(['a.txt', 'b.txt', 'c.txt']);
+        const [a, b, c] = ['a.txt', 'b.txt', 'c.txt'].map(file);
+        for (const p of [a, b, c]) {
+            fs.chmodSync(p, 0o644);
+            fs.writeFileSync(p, 'edited');
+        }
+        fs.chmodSync(b, 0o444);
+        // Edits within the same millisecond as the baseline hide behind the mtime
+        // fast path of getPendingChanges. Move the times apart so the check is stable.
+        const later = new Date(Date.now() + 10_000);
+        for (const p of [a, b, c]) { fs.utimesSync(p, later, later); }
+        assert.strictEqual((await state.getPendingChanges()).length, 3);
+
+        await state.undoChanges(client, [a, b, c]);
+
+        for (const [n, p] of [['a.txt', a], ['b.txt', b], ['c.txt', c]]) {
+            assert.strictEqual(fs.readFileSync(p, 'utf8'), `${n} v1`);
+            assert.ok(isReadOnly(p));
+        }
+        assert.deepStrictEqual(await new WorkspaceState(tmpDir, scope).getPendingChanges(), []);
+    });
+
+    it('undo of a pending delete restores the baseline version, not the latest, and logs no error', async () => {
+        const logs: string[] = [];
+        const { state, client, versions, file } = await undoFixture(['a.txt'], m => logs.push(m));
+        const a = file('a.txt');
+        fs.chmodSync(a, 0o644);
+        fs.unlinkSync(a);
+        state.markDelete([a]);
+        versions['a.txt'][2] = 'a.txt v2 (newer on the server)';
+
+        await state.undoChanges(client, [a]);
+
+        assert.strictEqual(fs.readFileSync(a, 'utf8'), 'a.txt v1');
+        assert.ok(isReadOnly(a));
+        assert.deepStrictEqual(logs, []);
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(statePath('pending.json'), 'utf8')).deletes, []);
+        assert.strictEqual(state.getBaselineItem(a)?.version, 1);
+        assert.deepStrictEqual(await state.getPendingChanges(), []);
+    });
+
+    it('undo of a pending delete without a baseline entry still restores the latest version', async () => {
+        const { state, client, versions, file } = await undoFixture(['a.txt']);
+        const a = file('a.txt');
+        fs.chmodSync(a, 0o644);
+        fs.unlinkSync(a);
+        state.markDelete([a]);
+        // Drop the baseline entry, as if it had been lost.
+        const baseline = JSON.parse(fs.readFileSync(statePath('baseline.json'), 'utf8'));
+        baseline.items = [];
+        fs.writeFileSync(statePath('baseline.json'), JSON.stringify(baseline));
+        versions['a.txt'][2] = 'a.txt v2';
+
+        const logs: string[] = [];
+        await new WorkspaceState(tmpDir, scope, m => logs.push(m)).undoChanges(client, [a]);
+
+        assert.strictEqual(fs.readFileSync(a, 'utf8'), 'a.txt v2');
+        assert.ok(isReadOnly(a));
+        assert.deepStrictEqual(logs, []);
+    });
+
+    it('undo gives a writable file back its mode when the replacement cannot be installed', async t => {
+        const { state, client, file } = await undoFixture(['a.txt']);
+        const a = file('a.txt');
+        fs.chmodSync(a, 0o644);
+        fs.writeFileSync(a, 'edited');
+        t.mock.method(require('node:fs'), 'renameSync', () => { throw new Error('replacement failed'); });
+
+        await assert.rejects(state.undoChanges(client, [a]), /replacement failed/);
+
+        assert.strictEqual(fs.readFileSync(a, 'utf8'), 'edited');
+        assert.ok(!isReadOnly(a), 'the writable file stays writable');
+    });
+
 });

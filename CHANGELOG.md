@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `Initialize Workspace` works on read-only files. A first sync that was interrupted left read-only files and no baseline, so every retry failed with `EACCES` or `EPERM`. The same happened over files from `tf get` or another TFVC client. Failures of the command now show as `TFVC: <message>` like the other commands.
+- Undo works on a file that was changed and is read-only again (`EACCES` or `EPERM`). It had stopped at that file, and a multi-file undo stopped halfway. Undo now uses the same safe replacement as Get Latest and discards the local content, whatever it is.
+- Undo of a pending delete restores the version the workspace is based on. It also wrote the latest server version over it, which only failed because the restored file was read-only.
 
 ## [0.4.4]
 
