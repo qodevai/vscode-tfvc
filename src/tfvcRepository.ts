@@ -2,13 +2,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { WorkspaceState } from './workspace/workspaceState';
 import { PendingChange, CheckinResult, SyncResult, HistoryEntry, ChangeType, InitializeResult } from './workspace/types';
-import { localToServer, serverToLocal, pathKey, samePath } from './workspace/pathMapping';
+import { assertWorkspacePath, localToServer, serverToLocal, pathKey, samePath } from './workspace/pathMapping';
 import { AdoRestClient } from './ado/restClient';
 import { TfvcSoapClient, TfvcUploadClient, PendChangeRequest } from '@qodevai/tfs-soap/tfvc';
-import { TfvcError } from '@qodevai/tfs-soap/core';
+import { TfvcError, md5Base64 } from '@qodevai/tfs-soap/core';
 import { ServerWorkspace } from './workspace/serverWorkspace';
 import { encodeFileContent, detectContentEncoding } from './ado/encoding';
-import { ShelvesetInfo } from './ado/types';
+import { ShelvesetInfo, TfvcChangePayload } from './ado/types';
 import { logError } from './outputChannel';
 
 export { PendingChange, ChangeType } from './workspace/types';
@@ -138,38 +138,39 @@ export class TfvcRepository {
             throw new TfvcError('No changes to check in.');
         }
 
-        // Build changeset payload
-        const apiChanges = await Promise.all(toCheckin.map(async c => {
-            const payload: any = {
-                changeType: c.changeType,
-                item: {
-                    path: c.serverPath,
-                },
-            };
-
-            // For edits and adds, include the base line version and file content
-            if (c.changeType === 'edit') {
-                const baseline = this.state.getBaselineItemByServer(c.serverPath);
-                if (baseline) {
-                    payload.item.version = baseline.version;
-                }
+        // Revalidate each path immediately before building a write request. The
+        // server still arbitrates versions when the changeset is submitted.
+        for (const change of toCheckin) {
+            if (!['add', 'edit', 'delete'].includes(change.changeType)) {
+                throw new TfvcError(`Unsupported change type ${change.changeType}: ${change.serverPath}`);
             }
+            const remote = await this.restClient.getLatestItem(change.serverPath);
+            const baseline = this.state.getBaselineItemByServer(change.serverPath);
+            if (change.changeType === 'add'
+                ? !!remote || !!baseline
+                : !remote || remote.isFolder || !baseline || remote.version !== baseline.version) {
+                throw new TfvcError(`Check In stopped: ${change.serverPath} no longer matches the local baseline. Back up and reconcile your changes before retrying.`);
+            }
+        }
 
+        const uploadedHashes = new Map<string, string>();
+        const apiChanges = toCheckin.map(c => {
+            const payload: TfvcChangePayload = { changeType: c.changeType, item: { path: c.serverPath } };
+            if (c.changeType !== 'add') {
+                const baseline = this.state.getBaselineItemByServer(c.serverPath);
+                if (!baseline) { throw new TfvcError(`Missing baseline for ${c.serverPath}`); }
+                payload.item.version = baseline.version;
+            }
             if (c.changeType !== 'delete') {
+                assertWorkspacePath(this.state.getRoot(), c.localPath);
                 const bytes = fs.readFileSync(c.localPath);
+                uploadedHashes.set(c.localPath, md5Base64(bytes));
                 payload.newContent = encodeFileContent(bytes);
-                // TFS 2018 U2 / api-version 4.1 rejects a change without an
-                // explicit encoding even for base64Encoded content.
+                // TFS 2018 U2 requires explicit encoding even for base64 content.
                 payload.item.contentMetadata = { encoding: detectContentEncoding(bytes) };
-            } else {
-                const baseline = this.state.getBaselineItemByServer(c.serverPath);
-                if (baseline) {
-                    payload.item.version = baseline.version;
-                }
             }
-
             return payload;
-        }));
+        });
 
         const result = await this.restClient.createChangeset({
             comment,
@@ -178,8 +179,8 @@ export class TfvcRepository {
         });
 
         // Update baseline with new version
-        await this.state.updateBaselineAfterCheckin(toCheckin, result.changesetId);
-        this.state.clearPending(files);
+        await this.state.updateBaselineAfterCheckin(toCheckin, result.changesetId, uploadedHashes);
+        this.state.clearPending(toCheckin.map(change => change.localPath));
 
         await this.refresh();
         return { changeset: result.changesetId };

@@ -650,24 +650,25 @@ export class WorkspaceState {
      * After a successful checkin, update baseline entries for the changed files.
      * For adds: create new baseline entry. For deletes: remove entry. For edits: update hash.
      */
-    async updateBaselineAfterCheckin(changes: PendingChange[], newVersion: number): Promise<void> {
+    async updateBaselineAfterCheckin(changes: PendingChange[], newVersion: number, uploadedHashes: ReadonlyMap<string, string>): Promise<void> {
         for (const change of changes) {
             if (change.changeType === 'add' || change.changeType === 'edit') {
-                // Update or create baseline entry
                 const existing = this.baseline.items.find(i => samePath(i.serverPath, change.serverPath));
-                const hash = await computeFileHash(change.localPath);
-
-                // Make read-only again after checkin, then stat once. chmod
-                // itself updates ctime but not mtime, so this order is safe.
-                fs.chmodSync(change.localPath, 0o444);
-                const stat = fs.statSync(change.localPath);
+                const hash = uploadedHashes.get(change.localPath);
+                if (!hash) { throw new TfvcError(`Missing uploaded hash for ${change.serverPath}`); }
+                let mtime = -1;
+                const stat = fs.lstatSync(change.localPath, { throwIfNoEntry: false });
+                if (stat?.isFile() && md5Base64(fs.readFileSync(change.localPath)) === hash) {
+                    fs.chmodSync(change.localPath, 0o444);
+                    mtime = stat.mtimeMs;
+                }
 
                 const entry: BaselineItem = {
                     serverPath: change.serverPath,
                     localPath: change.localPath,
                     version: newVersion,
                     hash,
-                    mtime: stat.mtimeMs,
+                    mtime,
                     isFolder: false,
                 };
 

@@ -141,6 +141,28 @@ describe('AdoRestClient api-version override (v0.3.5)', () => {
     });
 });
 
+describe('AdoRestClient.getLatestItem', () => {
+    it('returns validated metadata and treats a deletion as absent', async () => {
+        const client = new AdoRestClient(httpClient, '', 'pat', 'TestProject', baseUrl);
+        responder = () => ({ body: JSON.stringify({ path: '$/TestProject/a.txt', version: 7, isFolder: false, url: 'item' }) });
+        assert.strictEqual((await client.getLatestItem('$/TestProject/a.txt'))?.version, 7);
+        responder = () => ({ body: JSON.stringify({ path: '$/TestProject/a.txt', version: 8, isFolder: false, deletionId: 1, url: 'item' }) });
+        assert.strictEqual(await client.getLatestItem('$/TestProject/a.txt'), undefined);
+    });
+
+    it('treats only 404 as absence and rejects mismatched or malformed metadata', async () => {
+        const client = new AdoRestClient(httpClient, '', 'pat', 'TestProject', baseUrl);
+        responder = () => ({ status: 404, body: '{}' });
+        assert.strictEqual(await client.getLatestItem('$/TestProject/a.txt'), undefined);
+        responder = () => ({ status: 500, body: 'error' });
+        await assert.rejects(() => client.getLatestItem('$/TestProject/a.txt'));
+        responder = () => ({ body: JSON.stringify({ path: '$/TestProject/other.txt', version: 7, isFolder: false }) });
+        await assert.rejects(() => client.getLatestItem('$/TestProject/a.txt'), /Unexpected metadata/);
+        responder = () => ({ body: '{bad json' });
+        await assert.rejects(() => client.getLatestItem('$/TestProject/a.txt'), /Unexpected metadata/);
+    });
+});
+
 describe('AdoRestClient.fetchItemContent', () => {
     it('omits version params when no version is provided (HEAD)', async () => {
         captured = [];

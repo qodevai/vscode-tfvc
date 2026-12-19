@@ -8,7 +8,7 @@ import { PendingChange, BaselineItem, SyncResult } from '../src/workspace/types'
 import { WorkspaceState } from '../src/workspace/workspaceState';
 import { AdoRestClient } from '../src/ado/restClient';
 import { TfvcSoapClient, TfvcUploadClient, PendChangeRequest, WorkspaceInfo, ShelveFailure, UploadRequest, UploadResult } from '@qodevai/tfs-soap/tfvc';
-import { TfvcError } from '@qodevai/tfs-soap/core';
+import { TfvcError, md5Base64 } from '@qodevai/tfs-soap/core';
 import { ServerWorkspace } from '../src/workspace/serverWorkspace';
 import { ChangesetResponse, ChangesetInfo, ShelvesetInfo, ShelvesetChange, CreateChangesetRequest } from '../src/ado/types';
 
@@ -57,7 +57,7 @@ class StubWorkspaceState {
     markDeleteCalls: string[][] = [];
     syncCalls: Array<{ paths: string[] | undefined }> = [];
     undoChangesCalls: Array<string[]> = [];
-    updateBaselineAfterCheckinCalls: Array<{ changes: PendingChange[]; version: number }> = [];
+    updateBaselineAfterCheckinCalls: Array<{ changes: PendingChange[]; version: number; uploadedHashes: ReadonlyMap<string, string> }> = [];
 
     constructor(cfg: StubStateConfig = {}) {
         this.pendingChanges = cfg.pendingChanges ?? [];
@@ -90,8 +90,8 @@ class StubWorkspaceState {
     async undoChanges(_client: unknown, files: string[]): Promise<void> {
         this.undoChangesCalls.push(files);
     }
-    async updateBaselineAfterCheckin(changes: PendingChange[], version: number): Promise<void> {
-        this.updateBaselineAfterCheckinCalls.push({ changes, version });
+    async updateBaselineAfterCheckin(changes: PendingChange[], version: number, uploadedHashes: ReadonlyMap<string, string>): Promise<void> {
+        this.updateBaselineAfterCheckinCalls.push({ changes, version, uploadedHashes });
     }
 }
 
@@ -129,6 +129,7 @@ class StubRestClient {
     }
 
     async getBotIdentity() { return this.identity; }
+    async getLatestItem(_serverPath: string): Promise<import('../src/ado/types').TfvcItemFull | undefined> { return undefined; }
     async createChangeset(req: CreateChangesetRequest): Promise<ChangesetResponse> {
         this.createChangesetCalls.push(req);
         return { changesetId: this.changesetId, url: '' };
@@ -230,6 +231,10 @@ function makeRepo(
     const root = tmpRoot ?? fs.mkdtempSync(path.join(os.tmpdir(), 'tfvc-repo-'));
     const state = new StubWorkspaceState({ root, ...stateCfg });
     const rest = new StubRestClient(restCfg);
+    rest.getLatestItem = async serverPath => {
+        const item = state.getBaselineItemByServer(serverPath);
+        return item && { path: serverPath, version: item.version, isFolder: false, url: '' };
+    };
     const soap = new StubTfvcSoapClient();
     const upload = new StubUploadClient();
     const serverWs = new StubServerWorkspace();
@@ -379,7 +384,23 @@ describe('TfvcRepository.checkin', () => {
 
         assert.strictEqual(f.state.updateBaselineAfterCheckinCalls.length, 1);
         assert.strictEqual(f.state.updateBaselineAfterCheckinCalls[0].version, 99);
+        assert.strictEqual(f.state.updateBaselineAfterCheckinCalls[0].uploadedHashes.get(local), md5Base64(Buffer.from('edit-content')));
         assert.deepStrictEqual(f.state.clearPendingCalls, [[local]]);
+    });
+
+    it('rejects a symlinked target before reading content or creating a changeset', async () => {
+        const tmpRoot = trackRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'tfvc-repo-')));
+        const outside = setupCheckinFile(fs.mkdtempSync(path.join(os.tmpdir(), 'tfvc-outside-')), 'file.ts', 'secret');
+        const local = path.join(tmpRoot, 'link.ts');
+        fs.symlinkSync(outside, local);
+        const baseline = new Map<string, BaselineItem>();
+        const f = makeRepo({
+            root: tmpRoot, baseline,
+            pendingChanges: [{ localPath: local, serverPath: '$/Proj/link.ts', changeType: 'add' }],
+        }, {}, tmpRoot);
+        await assert.rejects(() => f.repo.checkin([local], 'add'), /symbolic link/);
+        assert.strictEqual(f.rest.createChangesetCalls.length, 0);
+        assert.strictEqual(fs.readFileSync(outside, 'utf8'), 'secret');
     });
 
     it('throws when none of the requested files are pending', async () => {

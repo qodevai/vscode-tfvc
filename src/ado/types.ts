@@ -106,6 +106,7 @@ export interface TfvcItemFull {
     isFolder: boolean;
     version: number;
     hashValue?: string;
+    deletionId?: number;
     size?: number;
 }
 

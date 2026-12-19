@@ -1,4 +1,20 @@
 import * as path from 'path';
+import * as fs from 'fs';
+
+/** Verify a write target is within the workspace and has no symlink ancestors. */
+export function assertWorkspacePath(root: string, localPath: string): void {
+    const relative = path.relative(root, localPath);
+    if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) {
+        throw new Error(`Path outside workspace: ${localPath}`);
+    }
+    let current = root;
+    for (const segment of relative.split(path.sep)) {
+        current = path.join(current, segment);
+        const entry = fs.lstatSync(current, { throwIfNoEntry: false });
+        if (!entry) { break; }
+        if (entry.isSymbolicLink()) { throw new Error(`Refusing to follow a symbolic link: ${current}`); }
+    }
+}
 
 /**
  * Normalise a path for comparison. TFVC is case-insensitive on both
