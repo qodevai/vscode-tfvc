@@ -177,8 +177,8 @@ export class AdoRestClient {
     }
 
     private async getBuffer(url: string): Promise<Buffer> {
-        const res = await this.requestBuffer(url);
-        if (res.status >= 400) {
+        const res = await this.requestBuffer(url, 'GET', { Accept: 'application/octet-stream' });
+        if (res.status < 200 || res.status >= 300) {
             throw classifyHttpError(res.status, res.body.toString('utf8'), 'ADO download error');
         }
         return res.body;
@@ -238,7 +238,11 @@ export class AdoRestClient {
             params['scopePath'] = scopePath;
         }
         const data = await this.get<{ value: TfvcItemFull[]; count?: number }>('/_apis/tfvc/items', params);
-        return (data.value || []);
+        if (!Array.isArray(data?.value) || data.value.some(item => typeof item?.path !== 'string' ||
+            (!item.isFolder && (!Number.isSafeInteger(item.version) || item.version <= 0)))) {
+            throw new TfvcError('Invalid TFVC file list or version; refusing to update the workspace.');
+        }
+        return data.value;
     }
 
     /** Download a file's content as a Buffer (for binary-safe downloads). */
@@ -248,8 +252,8 @@ export class AdoRestClient {
             'api-version': this.apiVersion,
         };
         if (version !== undefined) {
-            params['versionType'] = 'Changeset';
-            params['version'] = String(version);
+            params['versionDescriptor.versionType'] = 'changeset';
+            params['versionDescriptor.version'] = String(version);
         }
         const url = this.buildUrl('/_apis/tfvc/items', params);
         return this.getBuffer(url);

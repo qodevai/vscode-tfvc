@@ -255,6 +255,21 @@ describe('WorkspaceState', () => {
         return { state, localPath, client };
     }
 
+    it('rejects a mismatched versioned download without touching the target', async () => {
+        const { state, localPath, client } = await readOnlyFixture();
+        const corrupted = {
+            ...client,
+            listItems: async () => [{
+                path: `${scope}/tracked.txt`, version: 2, isFolder: false, url: '',
+                hashValue: md5base64('expected'),
+            }],
+        };
+        await assert.rejects(state.syncBaseline(corrupted as any), /did not match/);
+        assert.strictEqual(fs.readFileSync(localPath, 'utf8'), 'version 1');
+        assert.strictEqual(fs.statSync(localPath).mode & 0o200, 0);
+        assert.strictEqual(state.getBaselineItem(localPath)?.version, 1);
+    });
+
     it('replaces a read-only Get Latest target and keeps the new version read-only', async () => {
         const { state, localPath, client } = await readOnlyFixture(); // 工作区、只读目标和下载服务
         assert.strictEqual(fs.statSync(localPath).mode & 0o200, 0);

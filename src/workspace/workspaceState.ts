@@ -140,8 +140,12 @@ export class WorkspaceState {
             // Ensure directory exists
             fs.mkdirSync(path.dirname(localPath), { recursive: true });
 
-            // Download file content
-            const content = await restClient.downloadItemBuffer(item.path);
+            // Pin bytes to the version listed by the server.
+            const content = await restClient.downloadItemBuffer(item.path, item.version);
+            const hash = md5Base64(content);
+            if (item.hashValue && hash !== item.hashValue) {
+                throw new TfvcError(`Downloaded content did not match the baseline for ${item.path}.`);
+            }
 
             const kept = await this.placeFirstSyncFile(localPath, content);
             if (kept) { keptLocalFiles.push(localPath); }
@@ -330,7 +334,10 @@ export class WorkspaceState {
             }
 
             fs.mkdirSync(path.dirname(localPath), { recursive: true });
-            const content = await restClient.downloadItemBuffer(item.path);
+            const content = await restClient.downloadItemBuffer(item.path, item.version);
+            if (item.hashValue && md5Base64(content) !== item.hashValue) {
+                throw new TfvcError(`Downloaded content did not match the listed version for ${item.path}.`);
+            }
             if (existing && fs.existsSync(localPath)) {
                 const replaced = await this.replaceFile(localPath, content, async () =>
                     fs.lstatSync(localPath).isFile() && await computeFileHash(localPath) === existing.hash &&

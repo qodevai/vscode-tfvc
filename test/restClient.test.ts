@@ -95,6 +95,29 @@ describe('AdoRestClient constructor (I20)', () => {
     });
 });
 
+describe('TFVC versioned downloads', () => {
+    it('pins file downloads and rejects redirected content', async () => {
+        captured = [];
+        const client = new AdoRestClient(httpClient, '', 'pat', 'TestProject', baseUrl, '', '4.1');
+        responder = () => ({ body: 'bytes' });
+        await client.downloadItemBuffer('$/TestProject/file', 9);
+        responder = () => ({ status: 206, body: 'partial bytes' });
+        assert.strictEqual((await client.downloadItemBuffer('$/TestProject/file', 9)).toString(), 'partial bytes');
+        assert.strictEqual(captured[0].query.get('versionDescriptor.versionType'), 'changeset');
+        assert.strictEqual(captured[0].query.get('versionDescriptor.version'), '9');
+        responder = () => ({ status: 302, body: 'sign in' });
+        await assert.rejects(() => client.downloadItemBuffer('$/TestProject/file', 9), { statusCode: 302 });
+    });
+
+    it('rejects malformed file listings instead of treating them as deletions', async () => {
+        const client = new AdoRestClient(httpClient, '', 'pat', 'TestProject', baseUrl);
+        for (const body of [{}, { value: [{ path: '$/TestProject/a', isFolder: false }] }]) {
+            responder = () => ({ body: JSON.stringify(body) });
+            await assert.rejects(() => client.listItems(), /Invalid TFVC file list/);
+        }
+    });
+});
+
 describe('AdoRestClient api-version override (v0.3.5)', () => {
     it('defaults to 6.0 on-prem / 7.1 cloud when override is empty', async () => {
         captured = [];
