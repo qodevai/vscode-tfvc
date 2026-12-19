@@ -255,6 +255,22 @@ describe('WorkspaceState', () => {
         return { state, localPath, client };
     }
 
+    it('reports a conflict when local file inspection fails', async () => {
+        const logs: string[] = [];
+        const lstat = () => { throw Object.assign(new Error('permission denied'), { code: 'EACCES' }); };
+        const state = new WorkspaceState(tmpDir, scope, message => logs.push(message), lstat as any);
+        const localPath = path.join(tmpDir, 'tracked.txt');
+        const item = { path: `${scope}/tracked.txt`, version: 1, isFolder: false, url: '' };
+        const client = {
+            listItems: async () => [item],
+            downloadItemBuffer: async () => Buffer.from('server content'),
+        };
+        await state.initialize(client as any);
+        item.version = 2;
+        assert.deepStrictEqual(await state.syncBaseline(client as any), [{ path: localPath, action: 'conflict' }]);
+        assert.match(logs.join('\n'), /Could not inspect .*permission denied/);
+    });
+
     it('replaces a read-only Get Latest target and keeps the new version read-only', async () => {
         const { state, localPath, client } = await readOnlyFixture(); // 工作区、只读目标和下载服务
         assert.strictEqual(fs.statSync(localPath).mode & 0o200, 0);
@@ -820,6 +836,48 @@ describe('WorkspaceState', () => {
         } as any);
         assert.strictEqual(fs.readFileSync(path.join(tmpDir, 'x.txt'), 'utf8'), 'other x');
         assert.strictEqual(other.getBaselineItem(path.join(tmpDir, 'x.txt'))?.version, 3);
+    });
+
+    it('does not delete a baseline file when it is omitted from a listing but still exists on the server', async () => {
+        const { state, client } = await readOnlyFixture();
+        const localPath = path.join(tmpDir, 'tracked.txt');
+        const mock = {
+            ...client,
+            listItems: async () => [],
+            getLatestItem: async () => ({ path: `${scope}/tracked.txt`, version: 1, isFolder: false, url: '' }),
+        };
+
+        assert.deepStrictEqual(await state.syncBaseline(mock as any, [localPath]), [{ path: localPath, action: 'conflict' }]);
+        assert.strictEqual(fs.readFileSync(localPath, 'utf8'), 'version 1');
+        assert.strictEqual(state.getBaselineItem(localPath)?.version, 1);
+    });
+
+    it('removes a baseline file only after the server confirms it is deleted', async () => {
+        const { state, client } = await readOnlyFixture();
+        const localPath = path.join(tmpDir, 'tracked.txt');
+        const mock = { ...client, listItems: async () => [], getLatestItem: async () => undefined };
+
+        assert.deepStrictEqual(await state.syncBaseline(mock as any, [localPath]), [{ path: localPath, action: 'deleting' }]);
+        assert.ok(!fs.existsSync(localPath));
+        assert.strictEqual(state.getBaselineItem(localPath), undefined);
+    });
+
+    it('keeps local edits made while confirming a server-side deletion', async () => {
+        const { state, client } = await readOnlyFixture();
+        const localPath = path.join(tmpDir, 'tracked.txt');
+        const mock = {
+            ...client,
+            listItems: async () => [],
+            getLatestItem: async () => {
+                fs.chmodSync(localPath, 0o644);
+                fs.writeFileSync(localPath, 'edited during lookup');
+                return undefined;
+            },
+        };
+
+        assert.deepStrictEqual(await state.syncBaseline(mock as any, [localPath]), [{ path: localPath, action: 'conflict' }]);
+        assert.strictEqual(fs.readFileSync(localPath, 'utf8'), 'edited during lookup');
+        assert.strictEqual(state.getBaselineItem(localPath)?.version, 1);
     });
 
     // ── Undo over read-only and writable files ────────────────────────

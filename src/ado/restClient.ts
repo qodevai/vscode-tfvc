@@ -241,6 +241,20 @@ export class AdoRestClient {
         return (data.value || []);
     }
 
+    /** Read metadata for a single item; only a 404 is treated as absent. */
+    async getLatestItem(tfvcPath: string): Promise<TfvcItemFull | undefined> {
+        const url = this.buildUrl('/_apis/tfvc/items', { path: tfvcPath });
+        const res = await this.request(url, 'GET', { Accept: 'application/json' });
+        if (res.status === 404) { return undefined; }
+        if (res.status !== 200) { throw classifyHttpError(res.status, res.body, 'ADO item lookup error'); }
+        const item = JSON.parse(res.body) as TfvcItemFull;
+        if (typeof item?.path !== 'string' || item.path.toLowerCase() !== tfvcPath.toLowerCase() || item.isFolder === true ||
+            !Number.isSafeInteger(item.version) || item.version <= 0) {
+            throw new TfvcError(`Unexpected metadata for ${tfvcPath}; refusing to write.`);
+        }
+        return item.deletionId && item.deletionId > 0 ? undefined : item;
+    }
+
     /** Download a file's content as a Buffer (for binary-safe downloads). */
     async downloadItemBuffer(tfvcPath: string, version?: number): Promise<Buffer> {
         const params: Record<string, string> = {

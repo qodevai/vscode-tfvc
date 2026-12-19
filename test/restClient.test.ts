@@ -141,6 +141,38 @@ describe('AdoRestClient api-version override (v0.3.5)', () => {
     });
 });
 
+describe('AdoRestClient.getLatestItem', () => {
+    it('returns validated metadata for a single file', async () => {
+        captured = [];
+        responder = () => ({ body: JSON.stringify({ path: '$/TestProject/file.txt', version: 4, isFolder: false, url: '' }) });
+        const client = new AdoRestClient(httpClient, '', 'pat', 'TestProject', baseUrl, '');
+
+        assert.deepStrictEqual(await client.getLatestItem('$/TestProject/file.txt'), {
+            path: '$/TestProject/file.txt', version: 4, isFolder: false, url: '',
+        });
+        assert.strictEqual(captured[0].query.get('path'), '$/TestProject/file.txt');
+    });
+
+    it('treats only HTTP 404 as an absent item', async () => {
+        captured = [];
+        responder = () => ({ status: 404, body: 'not found' });
+        const client = new AdoRestClient(httpClient, '', 'pat', 'TestProject', baseUrl, '');
+        assert.strictEqual(await client.getLatestItem('$/TestProject/missing.txt'), undefined);
+
+        responder = () => ({ status: 503, body: 'unavailable' });
+        await assert.rejects(() => client.getLatestItem('$/TestProject/missing.txt'), /503/);
+    });
+
+    it('rejects mismatched, invalid or folder metadata', async () => {
+        const client = new AdoRestClient(httpClient, '', 'pat', 'TestProject', baseUrl, '');
+        responder = () => ({ body: JSON.stringify({ path: '$/TestProject/other.txt', version: 4, isFolder: false, url: '' }) });
+        await assert.rejects(() => client.getLatestItem('$/TestProject/file.txt'), /Unexpected metadata/);
+
+        responder = () => ({ body: JSON.stringify({ path: '$/TestProject/file.txt', version: 4, isFolder: true, url: '' }) });
+        await assert.rejects(() => client.getLatestItem('$/TestProject/file.txt'), /Unexpected metadata/);
+    });
+});
+
 describe('AdoRestClient.fetchItemContent', () => {
     it('omits version params when no version is provided (HEAD)', async () => {
         captured = [];

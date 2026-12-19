@@ -47,7 +47,8 @@ export class WorkspaceState {
     constructor(
         private readonly root: string,
         private readonly scope: string,
-        logger?: LogFn
+        logger?: LogFn,
+        private readonly lstat: typeof fs.lstatSync = fs.lstatSync
     ) {
         this.stateDir = path.join(root, STATE_DIR);
         this.log = logger || console.error;
@@ -301,42 +302,16 @@ export class WorkspaceState {
             onProgress?.(`Downloading (${i + 1}/${relevantItems.length}): ${path.basename(localPath)}`);
 
             // Check if file has local edits — report as conflict instead of overwriting.
-            const hasLocalEdit = this.pending.checkouts.some(c => samePath(c, localPath))
-                || this.pending.adds.some(a => samePath(a, localPath));
-            if (hasLocalEdit) {
+            if (await this.hasLocalChange(localPath, item.path, existing)) {
                 results.push({ path: localPath, action: 'conflict' });
                 continue;
-            }
-            if (fs.existsSync(localPath)) {
-                if (!existing) {
-                    // New server file colliding with an untracked local file.
-                    // Don't silently overwrite — the local copy might be the user's work.
-                    results.push({ path: localPath, action: 'conflict' });
-                    continue;
-                }
-                try {
-                    const currentHash = await computeFileHash(localPath);
-                    if (currentHash !== existing.hash) {
-                        // Locally modified but not explicitly checked out
-                        results.push({ path: localPath, action: 'conflict' });
-                        continue;
-                    }
-                } catch (err) {
-                    // Fail loud: an unreadable file is suspicious, don't overwrite blindly.
-                    this.log(`Could not hash ${localPath} during sync: ${err}`);
-                    results.push({ path: localPath, action: 'conflict' });
-                    continue;
-                }
             }
 
             fs.mkdirSync(path.dirname(localPath), { recursive: true });
             const content = await restClient.downloadItemBuffer(item.path);
             if (existing && fs.existsSync(localPath)) {
                 const replaced = await this.replaceFile(localPath, content, async () =>
-                    fs.lstatSync(localPath).isFile() && await computeFileHash(localPath) === existing.hash &&
-                    !this.pending.checkouts.some(c => samePath(c, localPath)) &&
-                    !this.pending.adds.some(a => samePath(a, localPath)) &&
-                    !this.pending.deletes.some(d => samePath(d, item.path)));
+                    !(await this.hasLocalChange(localPath, item.path, existing)));
                 if (!replaced) {
                     results.push({ path: localPath, action: 'conflict' });
                     continue;
@@ -390,6 +365,17 @@ export class WorkspaceState {
         for (const item of this.baseline.items) {
             if (pathSet && !pathSet.has(pathKey(item.serverPath))) { continue; }
             if (!serverPaths.has(pathKey(item.serverPath))) {
+                if (await this.hasLocalChange(item.localPath, item.serverPath, item)) {
+                    results.push({ path: item.localPath, action: 'conflict' });
+                    continue;
+                }
+                // Missing from a listing is not proof of deletion. Verify the
+                // item directly, then recheck the local file before unlinking.
+                if (await restClient.getLatestItem(item.serverPath) ||
+                    await this.hasLocalChange(item.localPath, item.serverPath, item)) {
+                    results.push({ path: item.localPath, action: 'conflict' });
+                    continue;
+                }
                 // File deleted on server. If the local unlink fails (file in
                 // use, permission denied), report a conflict and leave the
                 // baseline entry in place — removing it would hide the local
@@ -426,6 +412,38 @@ export class WorkspaceState {
 
         this.saveBaseline();
         return results;
+    }
+
+    /**
+     * Check whether a tracked file has local edits or a pending change.
+     * An untracked local file is also a conflict rather than an overwrite target.
+     */
+    private async hasLocalChange(
+        localPath: string,
+        serverPath: string,
+        baseline?: BaselineItem
+    ): Promise<boolean> {
+        if (this.pending.checkouts.some(c => samePath(c, localPath)) ||
+            this.pending.adds.some(a => samePath(a, localPath)) ||
+            this.pending.deletes.some(d => samePath(d, serverPath))) {
+            return true;
+        }
+
+        let stat: fs.Stats | undefined;
+        try {
+            stat = this.lstat(localPath, { throwIfNoEntry: false });
+        } catch (err) {
+            this.log(`Could not inspect ${localPath} during sync: ${err}`);
+            return true;
+        }
+        if (!stat) { return false; }
+        if (!baseline || !stat.isFile()) { return true; }
+        try {
+            return await computeFileHash(localPath) !== baseline.hash;
+        } catch (err) {
+            this.log(`Could not hash ${localPath} during sync: ${err}`);
+            return true;
+        }
     }
 
     /**
