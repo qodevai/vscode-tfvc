@@ -696,13 +696,22 @@ export class WorkspaceState {
             catch { return ''; }
         }).filter(Boolean));
 
-        // Undo edits/checkouts: re-download the baseline version. This also
-        // restores a pending delete that has a baseline entry.
-        const restored = new Set<string>();
+        // A pending delete without its original baseline cannot be restored
+        // safely; fetching HEAD could replace the version the user deleted.
+        for (const serverPath of this.pending.deletes) {
+            if (serverPathSet.has(pathKey(serverPath)) && !this.getBaselineItemByServer(serverPath)) {
+                throw new TfvcError(`Undo stopped: no baseline for ${serverPath}.`);
+            }
+        }
+
+        // Undo edits/checkouts/deletes from their pinned baseline version.
         for (const item of this.baseline.items) {
             if (!pathSet.has(pathKey(item.localPath))) { continue; }
 
             const content = await restClient.downloadItemBuffer(item.serverPath, item.version);
+            if (md5Base64(content) !== item.hash) {
+                throw new TfvcError(`Undo stopped: downloaded content does not match the baseline for ${item.serverPath}.`);
+            }
             // The parent directory may have been removed (e.g., user deleted it
             // along with the file and then asked to undo). Recreate it before
             // writing.
@@ -710,7 +719,6 @@ export class WorkspaceState {
             // The local content is discarded whatever it is, also in a file that
             // was changed and is read-only again.
             await this.replaceFile(item.localPath, content);
-            restored.add(pathKey(item.serverPath));
 
             // Update baseline hash/mtime
             item.hash = await computeFileHash(item.localPath);
@@ -719,22 +727,6 @@ export class WorkspaceState {
 
         // Undo adds: just remove from pending (don't delete local file)
         this.pending.adds = this.pending.adds.filter(p => !pathSet.has(pathKey(p)));
-
-        // Undo deletes without a baseline entry: download the latest version.
-        // A delete with a baseline entry was restored above at its baseline
-        // version; the latest version must not replace it.
-        const deletesToUndo = this.pending.deletes
-            .filter(sp => serverPathSet.has(pathKey(sp)) && !restored.has(pathKey(sp)));
-        for (const serverPath of deletesToUndo) {
-            const localPath = serverToLocal(serverPath, this.scope, this.root);
-            try {
-                const content = await restClient.downloadItemBuffer(serverPath);
-                fs.mkdirSync(path.dirname(localPath), { recursive: true });
-                await this.replaceFile(localPath, content);
-            } catch (err) {
-                this.log(`Failed to restore ${serverPath}: ${err}`);
-            }
-        }
         this.pending.deletes = this.pending.deletes.filter(p => !serverPathSet.has(pathKey(p)));
         this.pending.checkouts = this.pending.checkouts.filter(p => !pathSet.has(pathKey(p)));
 

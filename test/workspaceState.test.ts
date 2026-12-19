@@ -885,6 +885,42 @@ describe('WorkspaceState', () => {
         assert.deepStrictEqual(await new WorkspaceState(tmpDir, scope).getPendingChanges(), []);
     });
 
+    it('undo verifies the pinned baseline content before clearing a pending delete', async () => {
+        const { state, localPath } = await readOnlyFixture();
+        state.markDelete([localPath]);
+        fs.unlinkSync(localPath);
+
+        await assert.rejects(
+            state.undoChanges({ downloadItemBuffer: async () => Buffer.from('wrong version') } as any, [localPath]),
+            /does not match the baseline/
+        );
+        assert.ok(!fs.existsSync(localPath));
+        assert.deepStrictEqual((await state.getPendingChanges()).map(change => change.changeType), ['delete']);
+
+        const requestedVersions: number[] = [];
+        await state.undoChanges({ downloadItemBuffer: async (_serverPath: string, version: number) => {
+            requestedVersions.push(version);
+            return Buffer.from('version 1');
+        } } as any, [localPath]);
+        assert.deepStrictEqual(requestedVersions, [1]);
+        assert.strictEqual(fs.readFileSync(localPath, 'utf8'), 'version 1');
+        assert.deepStrictEqual(await state.getPendingChanges(), []);
+    });
+
+    it('undo refuses a pending delete without a saved baseline', async () => {
+        const state = new WorkspaceState(tmpDir, scope);
+        const localPath = path.join(tmpDir, 'missing-baseline.txt');
+        state.markDelete([localPath]);
+        let downloaded = false;
+
+        await assert.rejects(
+            state.undoChanges({ downloadItemBuffer: async () => { downloaded = true; return Buffer.from('latest'); } } as any, [localPath]),
+            /no baseline/
+        );
+        assert.strictEqual(downloaded, false);
+        assert.strictEqual((await state.getPendingChanges())[0].changeType, 'delete');
+    });
+
     it('undo of a pending delete restores the baseline version, not the latest, and logs no error', async () => {
         const logs: string[] = [];
         const { state, client, versions, file } = await undoFixture(['a.txt'], m => logs.push(m));
@@ -904,8 +940,8 @@ describe('WorkspaceState', () => {
         assert.deepStrictEqual(await state.getPendingChanges(), []);
     });
 
-    it('undo of a pending delete without a baseline entry still restores the latest version', async () => {
-        const { state, client, versions, file } = await undoFixture(['a.txt']);
+    it('undo refuses a pending delete without a baseline entry', async () => {
+        const { state, client, file } = await undoFixture(['a.txt']);
         const a = file('a.txt');
         fs.chmodSync(a, 0o644);
         fs.unlinkSync(a);
@@ -914,14 +950,16 @@ describe('WorkspaceState', () => {
         const baseline = JSON.parse(fs.readFileSync(statePath('baseline.json'), 'utf8'));
         baseline.items = [];
         fs.writeFileSync(statePath('baseline.json'), JSON.stringify(baseline));
-        versions['a.txt'][2] = 'a.txt v2';
+        let downloads = 0;
+        const guardedClient = { ...client, downloadItemBuffer: async () => { downloads++; return Buffer.from('latest'); } };
 
-        const logs: string[] = [];
-        await new WorkspaceState(tmpDir, scope, m => logs.push(m)).undoChanges(client, [a]);
-
-        assert.strictEqual(fs.readFileSync(a, 'utf8'), 'a.txt v2');
-        assert.ok(isReadOnly(a));
-        assert.deepStrictEqual(logs, []);
+        await assert.rejects(
+            new WorkspaceState(tmpDir, scope).undoChanges(guardedClient, [a]),
+            /no baseline/
+        );
+        assert.strictEqual(downloads, 0);
+        assert.ok(!fs.existsSync(a));
+        assert.strictEqual(JSON.parse(fs.readFileSync(statePath('pending.json'), 'utf8')).deletes.length, 1);
     });
 
     it('undo gives a writable file back its mode when the replacement cannot be installed', async t => {
