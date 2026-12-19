@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { WorkspaceState } from './workspace/workspaceState';
+import { installWorkspaceFile, WorkspaceState } from './workspace/workspaceState';
 import { PendingChange, CheckinResult, SyncResult, HistoryEntry, ChangeType, InitializeResult } from './workspace/types';
 import { localToServer, serverToLocal, pathKey, samePath } from './workspace/pathMapping';
 import { AdoRestClient } from './ado/restClient';
@@ -365,28 +365,56 @@ export class TfvcRepository {
         const identity = await this.restClient.getBotIdentity();
         const shelveChanges = await this.restClient.listShelvesetChanges(name, identity.displayName);
 
-        for (const change of shelveChanges) {
-            const localPath = change.path.startsWith(this.state.getScope())
-                ? serverToLocal(change.path, this.state.getScope(), this.state.getRoot())
-                : change.path;
-
-            const changeLabel = change.changeType.toLowerCase().split(/[,\s]+/)[0];
-
-            if (changeLabel === 'delete') {
-                this.state.markDelete([localPath]);
-            } else {
-                const content = await this.restClient.fetchShelvedContent(
-                    change.path, name, identity.displayName
-                );
-                fs.mkdirSync(path.dirname(localPath), { recursive: true });
-                try { fs.chmodSync(localPath, 0o644); } catch { /* may not exist */ }
-                fs.writeFileSync(localPath, content);
-
-                if (changeLabel === 'add') {
-                    this.state.markAdd([localPath]);
-                } else {
-                    this.state.markCheckout([localPath]);
+        const plan = shelveChanges.map(change => {
+            const localPath = serverToLocal(change.path, this.state.getScope(), this.state.getRoot());
+            const flags = change.changeType.toLowerCase().split(/[,\s]+/).filter(Boolean);
+            const kind = flags.includes('add') ? 'add' : flags.includes('delete') ? 'delete' : 'edit';
+            if (!flags.length || flags.some(flag => !['add', 'edit', 'delete', 'encoding'].includes(flag)) ||
+                !flags.includes(kind) || (flags.includes('delete') && flags.length > 1)) {
+                throw new TfvcError(`Unshelve stopped: unsupported change type ${change.changeType}: ${change.path}`);
+            }
+            return { serverPath: change.path, localPath, kind, version: change.version };
+        });
+        const validate = () => {
+            const seen = new Set<string>();
+            for (const item of plan) {
+                const key = pathKey(item.localPath);
+                const baseline = this.state.getBaselineItemByServer(item.serverPath);
+                let exists = false;
+                try {
+                    const stat = fs.lstatSync(item.localPath);
+                    exists = true;
+                    if (stat.isSymbolicLink() || !stat.isFile()) {
+                        throw new TfvcError(`Unshelve stopped: ${item.serverPath} is not a regular workspace file.`);
+                    }
+                } catch (err) {
+                    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') { throw err; }
                 }
+                if (seen.has(key) || (item.kind === 'add' ? !!baseline || exists :
+                    !baseline || item.version === undefined || baseline.version !== item.version || !exists) ||
+                    this.state.hasLocalChange(item.localPath, item.serverPath)) {
+                    throw new TfvcError(`Unshelve stopped: ${item.serverPath} conflicts with the local workspace. No files applied.`);
+                }
+                seen.add(key);
+            }
+        };
+        validate();
+        const contents = await Promise.all(plan.map(item => item.kind === 'delete' ? Promise.resolve(undefined) :
+            this.restClient.downloadShelvedItemBuffer(item.serverPath, name, identity.displayName)));
+        validate();
+        for (const [index, item] of plan.entries()) {
+            if (item.kind === 'delete') {
+                this.state.markDelete([item.localPath]);
+                continue;
+            }
+            if (!installWorkspaceFile(this.state.getRoot(), item.localPath, contents[index]!, item.kind === 'edit',
+                () => !this.state.hasLocalChange(item.localPath, item.serverPath))) {
+                throw new TfvcError(`Unshelve stopped: ${item.localPath} changed during application. Review previously applied files.`);
+            }
+            if (item.kind === 'add') {
+                this.state.markAdd([item.localPath]);
+            } else {
+                this.state.markCheckout([item.localPath]);
             }
         }
         await this.refresh();

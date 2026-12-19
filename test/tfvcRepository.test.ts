@@ -76,6 +76,9 @@ class StubWorkspaceState {
     getBaselineItemByServer(serverPath: string): BaselineItem | undefined {
         return this.baseline.get(serverPath);
     }
+    hasLocalChange(localPath: string, _serverPath: string): boolean {
+        return this.pendingChanges.some(c => c.localPath === localPath);
+    }
     getScope(): string { return this.scope; }
     getRoot(): string { return this.root; }
     clearPending(files: string[]): void { this.clearPendingCalls.push(files); }
@@ -141,9 +144,9 @@ class StubRestClient {
         this.listShelvesetChangesCalls.push({ name, owner });
         return this.shelveChanges;
     }
-    async fetchShelvedContent(serverPath: string, name: string, owner: string): Promise<string> {
+    async downloadShelvedItemBuffer(serverPath: string, name: string, owner: string): Promise<Buffer> {
         this.fetchShelvedContentCalls.push({ path: serverPath, name, owner });
-        return typeof this.shelvedContent === 'function' ? this.shelvedContent(serverPath) : this.shelvedContent;
+        return Buffer.from(typeof this.shelvedContent === 'function' ? this.shelvedContent(serverPath) : this.shelvedContent);
     }
     async getChangesets(opts: { itemPath?: string; top?: number; skip?: number }): Promise<ChangesetInfo[]> {
         this.getChangesetsCalls.push(opts);
@@ -515,11 +518,16 @@ describe('TfvcRepository.shelve', () => {
 describe('TfvcRepository.unshelve', () => {
     it('applies edits by writing shelved content and marking checkout', async () => {
         const tmpRoot = trackRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'tfvc-repo-')));
+        const localPath = path.join(tmpRoot, 'src', 'a.ts');
+        fs.mkdirSync(path.dirname(localPath), { recursive: true });
+        fs.writeFileSync(localPath, 'baseline-bytes');
+        const baseline = new Map<string, BaselineItem>([['$/Proj/src/a.ts', {
+            serverPath: '$/Proj/src/a.ts', localPath, version: 1, hash: 'baseline-hash', mtime: 0, isFolder: false,
+        }]]);
         const f = makeRepo({
-            scope: '$/Proj',
-            root: tmpRoot,
+            scope: '$/Proj', root: tmpRoot, baseline,
         }, {
-            shelveChanges: [{ path: '$/Proj/src/a.ts', changeType: 'edit', downloadUrl: '' }],
+            shelveChanges: [{ path: '$/Proj/src/a.ts', changeType: 'edit', downloadUrl: '', version: 1 }],
             shelvedContent: 'shelved-bytes',
         }, tmpRoot);
 
@@ -535,10 +543,15 @@ describe('TfvcRepository.unshelve', () => {
 
     it('marks delete for shelved deletes without fetching content', async () => {
         const tmpRoot = trackRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'tfvc-repo-')));
+        const localPath = path.join(tmpRoot, 'gone.ts');
+        fs.writeFileSync(localPath, 'baseline-bytes');
+        const baseline = new Map<string, BaselineItem>([['$/Proj/gone.ts', {
+            serverPath: '$/Proj/gone.ts', localPath, version: 1, hash: 'baseline-hash', mtime: 0, isFolder: false,
+        }]]);
         const f = makeRepo({
-            scope: '$/Proj', root: tmpRoot,
+            scope: '$/Proj', root: tmpRoot, baseline,
         }, {
-            shelveChanges: [{ path: '$/Proj/gone.ts', changeType: 'delete', downloadUrl: '' }],
+            shelveChanges: [{ path: '$/Proj/gone.ts', changeType: 'delete', downloadUrl: '', version: 1 }],
         }, tmpRoot);
 
         await f.repo.unshelve('s');
@@ -558,6 +571,28 @@ describe('TfvcRepository.unshelve', () => {
 
         await f.repo.unshelve('s');
         assert.deepStrictEqual(f.state.markAddCalls, [[path.join(tmpRoot, 'new.ts')]]);
+    });
+
+    it('preflights every change before downloading or applying when baseline conflicts', async () => {
+        const tmpRoot = trackRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'tfvc-repo-')));
+        const localPath = path.join(tmpRoot, 'src', 'a.ts');
+        fs.mkdirSync(path.dirname(localPath), { recursive: true });
+        fs.writeFileSync(localPath, 'local');
+        const f = makeRepo({ scope: '$/Proj', root: tmpRoot }, {
+            shelveChanges: [{ path: '$/Proj/src/a.ts', changeType: 'edit', downloadUrl: '', version: 2 }],
+        }, tmpRoot);
+        await assert.rejects(() => f.repo.unshelve('s'), /conflicts with the local workspace/);
+        assert.strictEqual(fs.readFileSync(localPath, 'utf8'), 'local');
+        assert.strictEqual(f.rest.fetchShelvedContentCalls.length, 0);
+    });
+
+    it('rejects unsupported shelved change types without touching files', async () => {
+        const tmpRoot = trackRoot(fs.mkdtempSync(path.join(os.tmpdir(), 'tfvc-repo-')));
+        const f = makeRepo({ scope: '$/Proj', root: tmpRoot }, {
+            shelveChanges: [{ path: '$/Proj/a.ts', changeType: 'rename', downloadUrl: '' }],
+        }, tmpRoot);
+        await assert.rejects(() => f.repo.unshelve('s'), /unsupported change type/);
+        assert.strictEqual(f.rest.fetchShelvedContentCalls.length, 0);
     });
 
     it('propagates REST errors instead of silently falling back', async () => {

@@ -750,7 +750,7 @@ describe('WorkspaceState', () => {
         const { client } = fakeServer({ 'a.txt': 'server a' });
         await assert.rejects(
             new WorkspaceState(tmpDir, scope).initialize(client),
-            (err: any) => err.name === 'TfvcError' && err.message.includes(link)
+            (err: any) => err instanceof Error && /Refusing to follow a symbolic link/.test(err.message)
         );
         assert.ok(fs.lstatSync(link).isSymbolicLink());
         assert.strictEqual(fs.readFileSync(target, 'utf8'), 'keep me');

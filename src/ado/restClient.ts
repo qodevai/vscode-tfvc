@@ -177,8 +177,8 @@ export class AdoRestClient {
     }
 
     private async getBuffer(url: string): Promise<Buffer> {
-        const res = await this.requestBuffer(url);
-        if (res.status >= 400) {
+        const res = await this.requestBuffer(url, 'GET', { Accept: 'application/octet-stream' });
+        if (res.status !== 200) {
             throw classifyHttpError(res.status, res.body.toString('utf8'), 'ADO download error');
         }
         return res.body;
@@ -215,6 +215,7 @@ export class AdoRestClient {
             path: change.item?.path || '',
             changeType: change.changeType || '',
             downloadUrl: change.item?.url || '',
+            version: change.item?.version,
         }));
     }
 
@@ -307,6 +308,17 @@ export class AdoRestClient {
         const qs = new URLSearchParams(params).toString();
         const url = `${this.base}/_apis/tfvc/items?${qs}`;
         return this.getRaw(url);
+    }
+
+    /** Download shelved bytes without decoding binary content. */
+    async downloadShelvedItemBuffer(tfvcPath: string, shelvesetName: string, owner: string): Promise<Buffer> {
+        const params: Record<string, string> = {
+            path: tfvcPath,
+            versionType: 'Shelveset',
+            version: `${shelvesetName};${owner}`,
+            'api-version': this.apiVersion,
+        };
+        return this.getBuffer(this.buildUrl('/_apis/tfvc/items', params));
     }
 
     /** Fetch the shelved version of a file as raw text. */

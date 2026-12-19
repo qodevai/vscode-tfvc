@@ -1,4 +1,21 @@
 import * as path from 'path';
+import * as fs from 'fs';
+
+/** Refuse mapped paths outside the workspace or through a symlink. */
+export function assertWorkspacePath(root: string, localPath: string): void {
+    const relative = path.relative(root, localPath);
+    if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) {
+        throw new Error(`Path outside workspace: ${localPath}`);
+    }
+    let current = root;
+    for (const segment of relative.split(path.sep).filter(Boolean)) {
+        current = path.join(current, segment);
+        const entry = fs.lstatSync(current, { throwIfNoEntry: false });
+        if (entry?.isSymbolicLink()) {
+            throw new Error(`Refusing to follow a symbolic link: ${current}`);
+        }
+    }
+}
 
 /**
  * Normalise a path for comparison. TFVC is case-insensitive on both
@@ -29,7 +46,13 @@ export function serverToLocal(serverPath: string, scope: string, root: string): 
         throw new Error(`Server path "${serverPath}" is not under scope "${scope}"`);
     }
     const relative = lowerPath === scope.toLowerCase() ? '' : serverPath.slice(normalizedScope.length);
-    return path.join(root, relative);
+    if (relative && relative.split('/').some(segment => !segment || segment === '.' || segment === '..' ||
+        segment.includes('\\') || ['.git', '.vscode-tfvc'].includes(segment.toLowerCase()))) {
+        throw new Error(`Invalid TFVC path: ${serverPath}`);
+    }
+    const localPath = path.join(root, relative);
+    assertWorkspacePath(root, localPath);
+    return localPath;
 }
 
 /**

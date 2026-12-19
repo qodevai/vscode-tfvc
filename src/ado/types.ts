@@ -12,6 +12,8 @@ export interface ShelvesetChange {
     path: string;
     changeType: string; // "add", "edit", "delete", "add, edit, encoding", …
     downloadUrl: string;
+    /** Server revision used to validate an edit/delete against the local baseline. */
+    version?: number;
 }
 
 export interface ShelvesetInfo {

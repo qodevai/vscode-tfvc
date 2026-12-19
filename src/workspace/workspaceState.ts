@@ -19,7 +19,7 @@ import {
     InitializeResult,
 } from './types';
 import { computeFileHash } from './hashing';
-import { serverToLocal, localToServer, pathKey, samePath } from './pathMapping';
+import { assertWorkspacePath, serverToLocal, localToServer, pathKey, samePath } from './pathMapping';
 import { AdoRestClient } from '../ado/restClient';
 import { TfvcItemFull } from '../ado/types';
 import { TfvcError, md5Base64 } from '@qodevai/tfs-soap/core';
@@ -30,6 +30,35 @@ type LogFn = (message: string) => void;
 const STATE_DIR = '.vscode-tfvc';
 const BASELINE_FILE = 'baseline.json';
 const PENDING_FILE = 'pending.json';
+
+/** Stage shelved bytes and install atomically after a final conflict check. */
+export function installWorkspaceFile(
+    root: string, localPath: string, content: Buffer, replace: boolean,
+    canInstall: () => boolean = () => true,
+): boolean {
+    assertWorkspacePath(root, localPath);
+    const parent = path.dirname(localPath);
+    fs.mkdirSync(parent, { recursive: true });
+    const staging = fs.mkdtempSync(path.join(parent, '.tfvc-'));
+    const replacement = path.join(staging, 'content');
+    try {
+        fs.writeFileSync(replacement, content, { flag: 'wx', mode: 0o600 });
+        fs.chmodSync(replacement, 0o644);
+        assertWorkspacePath(root, localPath);
+        if (!canInstall()) { return false; }
+        if (replace) {
+            const original = fs.lstatSync(localPath, { throwIfNoEntry: false });
+            if (original?.isSymbolicLink()) { throw new Error(`Refusing to replace a symbolic link: ${localPath}`); }
+            fs.chmodSync(localPath, (original?.mode ?? 0o644) | 0o200);
+            fs.renameSync(replacement, localPath);
+        } else {
+            fs.linkSync(replacement, localPath);
+        }
+        return true;
+    } finally {
+        fs.rmSync(staging, { recursive: true, force: true });
+    }
+}
 
 /**
  * Baseline mtime of a local file that was kept on first sync. No real file
@@ -752,6 +781,22 @@ export class WorkspaceState {
     /** Find baseline entry for a server path. */
     getBaselineItemByServer(serverPath: string): BaselineItem | undefined {
         return this.baseline.items.find(i => samePath(i.serverPath, serverPath));
+    }
+
+    /** Return true when local state differs from the tracked baseline or pending state. */
+    hasLocalChange(localPath: string, serverPath: string, baseline = this.getBaselineItemByServer(serverPath)): boolean {
+        if (this.pending.adds.some(p => samePath(p, localPath)) ||
+            this.pending.checkouts.some(p => samePath(p, localPath)) ||
+            this.pending.deletes.some(p => samePath(p, serverPath))) {
+            return true;
+        }
+        try {
+            assertWorkspacePath(this.root, localPath);
+            const stat = fs.lstatSync(localPath);
+            return !baseline || !stat.isFile() || md5Base64(fs.readFileSync(localPath)) !== baseline.hash;
+        } catch (err) {
+            return (err as NodeJS.ErrnoException).code !== 'ENOENT' || (!!baseline);
+        }
     }
 
     /** Get the scope (e.g. $/Project). */
