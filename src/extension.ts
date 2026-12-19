@@ -86,6 +86,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const project = cfg.get<string>('adoProject', '');
         const baseUrl = cfg.get<string>('adoBaseUrl', '');
         const collectionPath = cfg.get<string>('adoCollectionPath', '');
+        const scopeOverride = cfg.get<string>('scope', '');
         const proxyUrl = resolveProxyUrl(cfg.get<string>('proxy', ''));
         // Without a proxy VS Code adds the system certificates itself.
         const useSystemCa = proxyUrl !== undefined &&
@@ -111,7 +112,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
 
         const apiVersionOverride = cfg.get<string>('adoApiVersion', '');
-        restClient = new AdoRestClient(httpClient, org, pat, project, baseUrl, collectionPath, apiVersionOverride);
+        restClient = new AdoRestClient(httpClient, org, pat, project, baseUrl, collectionPath, apiVersionOverride, scopeOverride);
         reviewTree.setRestClient(restClient);
         reviewContent.setRestClient(restClient);
 
@@ -306,6 +307,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             if (
                 e.affectsConfiguration('tfvc.adoOrg') ||
                 e.affectsConfiguration('tfvc.adoProject') ||
+                e.affectsConfiguration('tfvc.scope') ||
                 e.affectsConfiguration('tfvc.adoBaseUrl') ||
                 e.affectsConfiguration('tfvc.adoCollectionPath') ||
                 e.affectsConfiguration('tfvc.adoApiVersion') ||

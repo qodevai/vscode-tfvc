@@ -34,6 +34,38 @@ describe('WorkspaceState', () => {
         assert.strictEqual(state.isInitialized, true);
     });
 
+    it('loads a baseline when root and local paths differ only by casing', () => {
+        const stateDir = path.join(tmpDir, '.vscode-tfvc');
+        fs.mkdirSync(stateDir, { recursive: true });
+        const filePath = path.join(tmpDir, 'tracked.txt');
+        const baseline = {
+            scope,
+            root: tmpDir.toUpperCase(),
+            version: 1,
+            items: [{
+                serverPath: '$/TestProject/tracked.txt',
+                localPath: filePath.toUpperCase(),
+                version: 1,
+                hash: md5base64('tracked'),
+                mtime: 0,
+                isFolder: false,
+            }],
+        };
+        fs.writeFileSync(path.join(stateDir, 'baseline.json'), JSON.stringify(baseline));
+
+        assert.doesNotThrow(() => new WorkspaceState(tmpDir, scope));
+    });
+
+    it('rejects a saved baseline from a different TFVC scope', () => {
+        const stateDir = path.join(tmpDir, '.vscode-tfvc');
+        fs.mkdirSync(stateDir, { recursive: true });
+        fs.writeFileSync(path.join(stateDir, 'baseline.json'), JSON.stringify({
+            scope: '$/OtherProject', root: tmpDir, version: 1, items: [],
+        }));
+
+        assert.throws(() => new WorkspaceState(tmpDir, scope), /saved baseline does not match the configured TFVC scope/);
+    });
+
     it('markAdd tracks files and persists to pending.json', () => {
         const state = new WorkspaceState(tmpDir, scope);
         const filePath = path.join(tmpDir, 'newfile.txt');
@@ -811,15 +843,9 @@ describe('WorkspaceState', () => {
         assert.strictEqual(fs.readFileSync(statePath('pending.json'), 'utf8'), pendingBefore);
     });
 
-    it('first sync for another scope is not blocked by an existing baseline', async () => {
+    it('rejects first sync for another scope until the saved workspace is reset', async () => {
         await new WorkspaceState(tmpDir, scope).initialize(fakeServer({ 'a.txt': 'server a' }).client);
-        const other = new WorkspaceState(tmpDir, '$/Other');
-        await other.initialize({
-            listItems: async () => [{ path: '$/Other/x.txt', version: 3, isFolder: false, url: '' }],
-            downloadItemBuffer: async () => Buffer.from('other x'),
-        } as any);
-        assert.strictEqual(fs.readFileSync(path.join(tmpDir, 'x.txt'), 'utf8'), 'other x');
-        assert.strictEqual(other.getBaselineItem(path.join(tmpDir, 'x.txt'))?.version, 3);
+        assert.throws(() => new WorkspaceState(tmpDir, '$/Other'), /saved baseline does not match the configured TFVC scope/);
     });
 
     // ── Undo over read-only and writable files ────────────────────────

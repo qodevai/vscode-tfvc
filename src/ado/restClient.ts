@@ -83,7 +83,8 @@ export class AdoRestClient {
         project: string,
         baseUrl = '',
         collectionPath = '',
-        apiVersionOverride = ''
+        apiVersionOverride = '',
+        scopeOverride = ''
     ) {
         this.http = http;
         // Validate inputs at the boundary so callers get a clear error instead
@@ -109,7 +110,14 @@ export class AdoRestClient {
             this.apiVersion = apiVersionOverride || '7.1';
         }
         this.project = project;
-        this.scope = `$/${project}`;
+        const projectScope = `$/${project}`;
+        const scope = (scopeOverride.trim() || projectScope).replace(/\/$/, '');
+        if (/[\\/]/.test(project) ||
+            !(scope.toLowerCase() === projectScope.toLowerCase() || scope.toLowerCase().startsWith(projectScope.toLowerCase() + '/')) ||
+            scope.slice(2).split('/').some(part => !part || part === '.' || part === '..' || part.includes('\\'))) {
+            throw new TfvcError('tfvc.scope must be a TFVC path inside the team project named in tfvc.adoProject.');
+        }
+        this.scope = scope;
         this.authHeader = buildBasicAuthHeader(pat);
     }
 

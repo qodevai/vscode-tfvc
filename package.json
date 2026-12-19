@@ -317,7 +317,12 @@
         "tfvc.adoProject": {
           "type": "string",
           "default": "",
-          "description": "Azure DevOps project name (e.g. 'MyProject'). Used as scope for TFVC operations."
+          "description": "Azure DevOps team project name (e.g. 'MyProject')."
+        },
+        "tfvc.scope": {
+          "type": "string",
+          "default": "",
+          "description": "TFVC server folder mapped to the workspace root (e.g. '$/MyProject/Dev/App'). Defaults to '$/MyProject'."
         },
         "tfvc.adoBaseUrl": {
           "type": "string",

@@ -37,6 +37,7 @@ Works with both Azure DevOps Services (cloud) and Azure DevOps Server (on-prem).
 3. **Configure the server** in VS Code settings:
    - For cloud: set `tfvc.adoOrg` (e.g. `myorg`) and `tfvc.adoProject`.
    - For on-prem: set `tfvc.adoBaseUrl` (e.g. `https://devops.example.com`), `tfvc.adoCollectionPath` (e.g. `/tfs/DefaultCollection`), and `tfvc.adoProject`.
+   - To map a subfolder, set `tfvc.scope` to the full `$/Project/Folder` path and keep `tfvc.adoProject` set to the team project name only.
 4. **Initialize the workspace**: run `TFVC: Initialize Workspace`. This creates `.vscode-tfvc/` with baseline state so the extension can detect local changes.
 5. **Open the Source Control view** — pending changes appear as you edit files.
 
@@ -45,7 +46,8 @@ Works with both Azure DevOps Services (cloud) and Azure DevOps Server (on-prem).
 | Setting | Description | Default |
 |---|---|---|
 | `tfvc.adoOrg` | Azure DevOps organization name (cloud only). | `""` |
-| `tfvc.adoProject` | Azure DevOps project name. | `""` |
+| `tfvc.adoProject` | Azure DevOps team project name, without a folder suffix. | `""` |
+| `tfvc.scope` | Full mapped TFVC server folder, e.g. `$/MyProject/Dev/App`. Blank maps the entire team project. | `""` |
 | `tfvc.adoBaseUrl` | On-prem ADO Server base URL. Leave empty for cloud. | `""` |
 | `tfvc.adoCollectionPath` | On-prem collection path (e.g. `/tfs/DefaultCollection`). | `""` |
 | `tfvc.adoApiVersion` | Override the ADO REST `api-version` query parameter. Leave empty for auto (7.1 cloud, 6.0 on-prem). Older TFS: `4.1` (2018), `5.0`/`5.1` (2019). | `""` |
